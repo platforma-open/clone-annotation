@@ -9,6 +9,7 @@ emit tail reads them the same way. There is no basecalling and no read merge.
 
 Usage: read_fasta.py <files-dir> <manifest.json> <plan.json> [--fastq] [--amino-acid]
        [--combined] [--floor N]   or   read_fasta.py --headers <dir> <count> [--fastq]
+       or   read_fasta.py --multi-record <dir> <names.json> [--fastq]
 """
 
 import gzip
@@ -233,10 +234,54 @@ def extract_headers(files_dir, count, fastq=False):
     return 0
 
 
+def has_second_record(path, fastq=False):
+    """Whether a file holds more than one record. Reads only until the second record
+    header, so a long file costs no more than its first record."""
+    seen = 0
+    with open_text(path) as handle:
+        for j, line in enumerate(handle):
+            if fastq:
+                # A quality line may also start with @, so the line number decides.
+                is_header = j % 4 == 0 and line.startswith("@")
+            else:
+                is_header = line.startswith(">")
+            if is_header:
+                seen += 1
+                if seen > 1:
+                    return True
+    return False
+
+
+def check_multi_record(files_dir, names_path, fastq=False):
+    """The first staged file holding more than one record, by the name it was
+    passed under, or null. Stops at the first such file; the rest are not read.
+    The result also names every file it was given, so it can be matched to the
+    files it was made for."""
+    files = pathlib.Path(files_dir)
+    names = json.loads(pathlib.Path(names_path).read_text())
+    found = None
+    for i, name in enumerate(names):
+        path = files / ("f%05d" % i)
+        try:
+            multi = path.exists() and has_second_record(path, fastq)
+        except Exception:
+            # Run waits for this result, so an unreadable file is skipped rather
+            # than failing the check. The run reports it.
+            multi = False
+        if multi:
+            found = name
+            break
+    result = {"file": found, "checked": names}
+    pathlib.Path("record_check.json").write_text(json.dumps(result))
+    return 0
+
+
 def main(argv):
     fastq = "--fastq" in argv
     if len(argv) > 1 and argv[1] == "--headers":
         return extract_headers(argv[2], argv[3], fastq)
+    if len(argv) > 1 and argv[1] == "--multi-record":
+        return check_multi_record(argv[2], argv[3], fastq)
 
     files = pathlib.Path(argv[1])
     manifest = json.loads(pathlib.Path(argv[2]).read_text())

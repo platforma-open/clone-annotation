@@ -46,7 +46,11 @@ export type Clone = {
   /** Values the sheet carried for this well, under the names it used. Absent until a sheet reaches it. */
   properties?: Record<string, string>;
 };
-import type { BlockParams, Property } from "@platforma-open/milaboratories.clone-annotation.kind";
+import type {
+  BlockParams,
+  InputForm,
+  Property,
+} from "@platforma-open/milaboratories.clone-annotation.kind";
 import { kind } from "@platforma-open/milaboratories.clone-annotation.kind";
 
 export const DEFAULT_NAME = "My Dataset";
@@ -80,6 +84,44 @@ export const FILE_SHAPE_OPTIONS = [
   { label: "One sequence per file", value: "perFile" },
   { label: "Multi sequence file", value: "combined" },
 ] as const;
+
+/** How many files the prerun check reads for "One sequence per file" sets. */
+export const RECORD_CHECK_SAMPLE_SIZE = 10;
+
+/** Forms that read one record per file or many records in one combined file. */
+export function isMultiRecordForm(form: InputForm | undefined): boolean {
+  return form === "fastaNt" || form === "fastaAa" || form === "fastqNt";
+}
+
+type RecordCheckData = Pick<BlockData, "form" | "fileShape" | "traceFiles" | "recordChecked">;
+
+/** The files the prerun check reads: the first few by path, of a "One sequence per
+ * file" FASTA or FASTQ set. Empty for every other set. */
+export function recordCheckSample(data: RecordCheckData): ImportFileHandle[] {
+  if (!isMultiRecordForm(data.form) || data.fileShape !== "perFile") return [];
+  // Compared by code unit, not localeCompare: the model runs in QuickJS and the UI in
+  // V8, which order "A1_H" and "A10_H" differently, and both must pick the same files.
+  return [...(data.traceFiles ?? [])]
+    .map((handle) => ({ handle, path: getFilePathFromHandle(handle) }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .slice(0, RECORD_CHECK_SAMPLE_SIZE)
+    .map((f) => f.handle);
+}
+
+/** The key of the record check the selected files need: the files it reads, in order.
+ * A check's result counts only for the files it names. Undefined when the selected
+ * files need no check. */
+export function recordCheckKeyFor(data: RecordCheckData): string | undefined {
+  const files = recordCheckSample(data);
+  return files.length > 0 ? JSON.stringify(files) : undefined;
+}
+
+/** Whether Run waits for the record check: the selected files need one and no result
+ * for them has reached `data` yet. */
+export function recordCheckPending(data: RecordCheckData): boolean {
+  const key = recordCheckKeyFor(data);
+  return key !== undefined && data.recordChecked !== key;
+}
 
 export const SPECIES_OPTIONS = [
   { label: "Alpaca (Vicugna pacos)", value: "alpaca" },
@@ -308,6 +350,10 @@ export type BlockData = BlockParams & {
   traceFiles: ImportFileHandle[];
   /** Whether the set is many one-record files or one file of many records. */
   fileShape?: "perFile" | "combined";
+  /** The key of the last record check that finished for the selected files. Copied
+   * from the check's output by the UI (`app.ts`): args sees only `data`, and Run
+   * waits for it. */
+  recordChecked?: string;
   /** Records of the combined file(s), read once by the backend. The clone key is
    * matched from each header, so the UI never reads the files itself. */
   fastaHeaders?: FastaHeader[];
@@ -607,9 +653,15 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // Only the combined shape needs its files in prerun (to read headers). The
     // per-file shape keeps its many files in the main run.
     traceFiles: (data.fileShape ?? "perFile") === "combined" ? (data.traceFiles ?? []) : [],
+    // A few files of a "One sequence per file" set, checked for a second record
+    // before Run. Only these upload ahead of the run.
+    recordCheckFiles: recordCheckSample(data),
   }))
 
   .args((data) => {
+    // Run waits for the record check, whose files may still be uploading on a slow
+    // connection. Throwing keeps Run off.
+    if (recordCheckPending(data)) throw new Error("Checking the input files");
     const pattern = parsePattern(data.namePattern);
     const traces = tracesWithFields(data, pattern);
     const identity = identityFields(pattern);
@@ -718,6 +770,44 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       ?.resolve({ field: "fastaFileHeaders", allowPermanentAbsence: true })
       ?.getDataAsJsonOrUndefined<string[][]>(),
   )
+
+  // Drives the upload of the files the record check reads in prerun. On a remote
+  // backend the check waits until they reach the server. A file that can't be
+  // uploaded (moved, deleted or changed after it was picked) fails this output; the
+  // page shows that error (`MainPage.vue`).
+  .output(
+    "recordCheckImports",
+    (ctx) =>
+      Object.fromEntries(
+        ctx.prerun
+          ?.resolve({
+            field: "recordCheckImports",
+            assertFieldType: "Input",
+            allowPermanentAbsence: true,
+          })
+          ?.mapFields((handle, acc) => [handle as ImportFileHandle, acc.getImportProgress()], {
+            skipUnresolved: true,
+          }) ?? [],
+      ),
+    { isActive: true },
+  )
+
+  /** The record check of a "One sequence per file" set: the key of the files it read
+   * and the name of the first one holding more than one record, if any. Undefined
+   * while the first check runs; during a later one, the earlier result. */
+  .output("recordCheck", (ctx) => {
+    const result = ctx.prerun
+      ?.resolve({ field: "recordCheck", allowPermanentAbsence: true })
+      ?.getDataAsJsonOrUndefined<{ file: string | null; checked: string[] }>();
+    if (result === undefined) return undefined;
+    return {
+      // Same key as recordCheckKeyFor: the checked files, in order.
+      key: JSON.stringify(result.checked),
+      file: result.file
+        ? basename(getFilePathFromHandle(result.file as ImportFileHandle))
+        : undefined,
+    };
+  })
 
   .output("isRunning", (ctx) => ctx.outputs?.getIsReadyOrError() === false)
 
