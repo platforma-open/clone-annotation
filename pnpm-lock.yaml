@@ -188,6 +188,9 @@ catalogs:
     '@platforma-open/milaboratories.software-anarci':
       specifier: 1.0.1
       version: 1.0.1
+    '@platforma-open/milaboratories.software-mitool':
+      specifier: 2.3.1-174-main
+      version: 2.3.1-174-main
     '@platforma-open/milaboratories.software-mixcr':
       specifier: 4.7.0-406-develop
       version: 4.7.0-406-develop
@@ -436,6 +439,9 @@ importers:
       '@platforma-open/milaboratories.software-anarci':
         specifier: 'catalog:'
         version: 1.0.1
+      '@platforma-open/milaboratories.software-mitool':
+        specifier: 'catalog:'
+        version: 2.3.1-174-main
       '@platforma-open/milaboratories.software-mixcr':
         specifier: 'catalog:'
         version: 4.7.0-406-develop
@@ -1972,6 +1978,9 @@ packages:
 
   '@platforma-open/milaboratories.software-anarci@1.0.1':
     resolution: {integrity: sha512-Y86dkacjjC/z+NnSUdKBTPfaQ/5lQx9MTH/K7sBynUMthwwfeSyk3UciMni7OVX2Tk7bWgtQiCpsbmecgl1cNA==}
+
+  '@platforma-open/milaboratories.software-mitool@2.3.1-174-main':
+    resolution: {integrity: sha512-9A4XgO7oqMVmvdZL3vNDkgvloejdvh1+Kq6rfoBfB8/dWVJ4woQmEepIi0bLUfcJHQbjb7lVO79VhVRERc7EGg==}
 
   '@platforma-open/milaboratories.software-mixcr@4.7.0-406-develop':
     resolution: {integrity: sha512-XbnrDBIZxeK/4x9TACeO7v4mXkuzvMDtdtoqQweIlH+xghsRMiWpx87aQKx1DlgyWVwStL627hTQE8uXHl8TYA==}
@@ -8511,6 +8520,8 @@ snapshots:
       '@platforma-open/milaboratories.runenv-python-3.12.10-scientific-slim': 1.1.0
 
   '@platforma-open/milaboratories.software-anarci@1.0.1': {}
+
+  '@platforma-open/milaboratories.software-mitool@2.3.1-174-main': {}
 
   '@platforma-open/milaboratories.software-mixcr@4.7.0-406-develop': {}
 

@@ -17,16 +17,19 @@ readerTrace := import(":reader-trace")
 readerFastaNt := import(":reader-fasta-nt")
 readerFastaAa := import(":reader-fasta-aa")
 readerFastqNt := import(":reader-fastq-nt")
+readerFastqOnt := import(":reader-fastq-ont")
 
 // One reader per input form. Each writes the same reads-stage contract, so the
 // whole annotate -> pair -> collapse -> emit tail is shared. Modelled on
 // samples-and-data's dsProcessors dispatch. The amino-acid reader writes no
 // nucleotide, so its tail skips MiXCR. The FASTQ reader trims by the quality floor.
+// The nanopore reader builds consensus sequences from each pool of reads.
 readers := {
 	"trace": readerTrace,
 	"fastaNt": readerFastaNt,
 	"fastaAa": readerFastaAa,
-	"fastqNt": readerFastqNt
+	"fastqNt": readerFastqNt,
+	"fastqOnt": readerFastqOnt
 }
 
 traceFilesTpl := assets.importTemplate(":trace-files")
@@ -158,7 +161,8 @@ wf.body(func(args) {
 			manifest: manifest,
 			plan: plan,
 			threshold: threshold,
-			combined: args.fileShape == "combined"
+			combined: args.fileShape == "combined",
+			form: form
 		})
 		outputs.traceReport = contract.reportContent
 

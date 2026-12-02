@@ -1,0 +1,77 @@
+exec := import("@platforma-sdk/workflow-tengo:exec")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+fmt := import("fmt")
+consensus := import(":consensus")
+tracy := import(":tracy")
+
+// Where the staged FASTQ files sit inside the job.
+filesDir := "files"
+
+// Reads a nanopore set into the shared reads-stage contract. Each pool (every
+// file of a well, or of a well and declared chain) becomes a set of consensus
+// sequences, and the pool's sequence is, for now, the consensus built from the
+// most reads; the calling stage will choose among them instead.
+read := func(input) {
+	manyReadsSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:many-reads")
+
+	// One FASTQ per pool, named by the pool's place in the plan, so its name is
+	// known here. Filtering and orienting will go into this job.
+	pools := exec.builder().
+		software(manyReadsSw).
+		writeFile(tracy.planName, input.plan).
+		mkDir(filesDir).
+		arg("pools").
+		arg(filesDir).
+		arg(tracy.planName).
+		saveFile("prestep.json").
+		inMediumQueue()
+	for id, blob in input.blobs {
+		pools.addFile(filesDir + "/" + id, blob)
+	}
+	poolIds := []
+	for i := 0; i < len(input.plan); i++ {
+		poolId := fmt.sprintf("p%05d", i)
+		poolIds = append(poolIds, poolId)
+		pools.saveFile(poolId + ".fastq")
+	}
+	pooled := pools.run()
+
+	groups := {}
+	for poolId in poolIds {
+		groups[poolId] = pooled.getFile(poolId + ".fastq")
+	}
+	consensusFastq := consensus.build(groups, input.form)
+
+	run := exec.builder().
+		software(manyReadsSw).
+		addFile("consensus.fastq", consensusFastq).
+		addFile("prestep.json", pooled.getFile("prestep.json")).
+		writeFile(tracy.planName, input.plan).
+		writeFile(tracy.manifestName, input.manifest).
+		arg("contract").
+		arg("consensus.fastq").
+		arg(tracy.planName).
+		arg(tracy.manifestName).
+		arg("prestep.json").
+		saveFile(tracy.reportName).
+		saveFile(tracy.peaksName).
+		saveFile(tracy.readsName).
+		saveFile(tracy.framesName).
+		saveFile(tracy.nucleotideName).
+		saveFileContent(tracy.reportName).
+		inMediumQueue().
+		run()
+
+	return {
+		nucleotide: run.getFile(tracy.nucleotideName),
+		frames: run.getFile(tracy.framesName),
+		peaks: run.getFile(tracy.peaksName),
+		reads: run.getFile(tracy.readsName),
+		report: run.getFile(tracy.reportName),
+		reportContent: run.getFileContent(tracy.reportName)
+	}
+}
+
+export {
+	read: read
+}

@@ -1,0 +1,93 @@
+ll := import("@platforma-sdk/workflow-tengo:ll")
+exec := import("@platforma-sdk/workflow-tengo:exec")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+
+// KCA (mitool's consensus assembler) settings per input form, as -O overrides.
+// Nanopore: a wide band and a cheap gap for indel-heavy reads, a k-mer seed that
+// tolerates errors, consensuses down to 3 % of a group's reads, no grey zone (the
+// discard limits equal the accept limits), and at least 3 reads per consensus.
+KCA_OVERRIDES := {
+	fastqOnt: [
+		"aAssemblerParameters.bandWidth=20",
+		"aAssemblerParameters.scoring.gapPenalty=-8",
+		"kMapParameters.neighbourhoodSize=6",
+		"positiveMinQualityShare=0.2",
+		"minRecordSharePerConsensus=0.03",
+		"maxNormalizedAlignmentPenaltyForDiscardRecord=0.3",
+		"minAlignmentScoreForDiscardRecord=200",
+		"minRecordsPerConsensus=3"
+	]
+}
+
+// Builds the consensuses of every group in three batch jobs over all groups:
+// parse, consensus, export. A mitool job runs one command. `groups` maps a group
+// id to its FASTQ; the id becomes the CELL tag, which the export writes into each
+// consensus header next to its read support (W=).
+build := func(groups, form) {
+	overrides := KCA_OVERRIDES[form]
+	if is_undefined(overrides) {
+		ll.panic("No consensus settings for input form %v", form)
+	}
+
+	// memory-from-limits sizes the JVM heap from the RAM requested here, not from
+	// the whole host.
+	mitoolSw := assets.importSoftware("@platforma-open/milaboratories.software-mitool:memory-from-limits")
+
+	parse := exec.builder().
+		software(mitoolSw).
+		secret("MI_LICENSE", "MI_LICENSE").
+		resources({ onCPU: { cpu: 2, ram: "4GiB" } }).
+		inMediumQueue().
+		printErrStreamToStdout().
+		mkDir("groups").
+		arg("parse").
+		arg("--pattern").arg("^(R1:*)").
+		arg("groups/{{CELL}}.fastq").
+		arg("parsed.mic").
+		saveFile("parsed.mic")
+	for id, fastq in groups {
+		parse.addFile("groups/" + id + ".fastq", fastq)
+	}
+	parsed := parse.run()
+
+	consensus := exec.builder().
+		software(mitoolSw).
+		secret("MI_LICENSE", "MI_LICENSE").
+		resources({ onCPU: { cpu: 8, ram: "8GiB" } }).
+		inMediumQueue().
+		printErrStreamToStdout().
+		arg("consensus").
+		arg("--threads").argWithVar("{system.cpu}").
+		arg("-g").arg("CELL").
+		arg("-a").arg("R1")
+	for o in overrides {
+		consensus.arg("-O" + o)
+	}
+	built := consensus.
+		addFile("parsed.mic", parsed.getFile("parsed.mic")).
+		arg("parsed.mic").
+		arg("consensus.mic").
+		saveFile("consensus.mic").
+		run()
+
+	exported := exec.builder().
+		software(mitoolSw).
+		secret("MI_LICENSE", "MI_LICENSE").
+		resources({ onCPU: { cpu: 1, ram: "4GiB" } }).
+		inMediumQueue().
+		printErrStreamToStdout().
+		arg("export-fastq").
+		arg("--output-file").arg("consensus.fastq").
+		arg("R1").
+		arg("--header-tag").arg("CELL").
+		addFile("consensus.mic", built.getFile("consensus.mic")).
+		arg("consensus.mic").
+		saveFile("consensus.fastq").
+		run()
+
+	return exported.getFile("consensus.fastq")
+}
+
+export {
+	build: build
+}
