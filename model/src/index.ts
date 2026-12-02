@@ -48,6 +48,7 @@ export type Clone = {
 };
 import type {
   BlockParams,
+  FileShape,
   InputForm,
   Property,
 } from "@platforma-open/milaboratories.clone-annotation.kind";
@@ -78,19 +79,34 @@ export const INPUT_FORM_OPTIONS = [
   { label: "FASTA, nucleotide", value: "fastaNt" },
   { label: "FASTA, amino acid", value: "fastaAa" },
   { label: "FASTQ, nucleotide", value: "fastqNt" },
+  { label: "FASTQ, nanopore", value: "fastqOnt" },
 ] as const;
 
 export const FILE_SHAPE_OPTIONS = [
   { label: "One sequence per file", value: "perFile" },
   { label: "Multi sequence file", value: "combined" },
+  { label: "Many reads per clone", value: "manyReads" },
 ] as const;
 
 /** How many files the prerun check reads for "One sequence per file" sets. */
 export const RECORD_CHECK_SAMPLE_SIZE = 10;
 
+/** Forms whose files hold many reads of one clone, built into consensus sequences. */
+export function isManyReadsForm(form: InputForm | undefined): boolean {
+  return form === "fastqOnt";
+}
+
 /** Forms that read one record per file or many records in one combined file. */
 export function isMultiRecordForm(form: InputForm | undefined): boolean {
   return form === "fastaNt" || form === "fastaAa" || form === "fastqNt";
+}
+
+/** The file formats a form can be read in. A trace is one file per clone; a nanopore
+ * form is many reads of one clone per file. */
+export function fileShapesFor(form: InputForm | undefined): FileShape[] {
+  if (isManyReadsForm(form)) return ["manyReads"];
+  if (isMultiRecordForm(form)) return ["perFile", "combined"];
+  return ["perFile"];
 }
 
 type RecordCheckData = Pick<BlockData, "form" | "fileShape" | "traceFiles" | "recordChecked">;
@@ -348,8 +364,9 @@ export type BlockData = BlockParams & {
   name: string;
   /** Every trace the scientist selected, before the name pattern is applied. */
   traceFiles: ImportFileHandle[];
-  /** Whether the set is many one-record files or one file of many records. */
-  fileShape?: "perFile" | "combined";
+  /** Whether the set is many one-record files, one file of many records, or many reads
+   * of one clone per file. */
+  fileShape?: FileShape;
   /** The key of the last record check that finished for the selected files. Copied
    * from the check's output by the UI (`app.ts`): args sees only `data`, and Run
    * waits for it. */
@@ -1006,7 +1023,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // forms are letters only. An absent form reads as trace, the same fallback the
     // workflow uses, so the page does not vanish while the block runs as a trace set.
     const form = ctx.data.form ?? "trace";
-    if (form === "trace" || form === "fastqNt") {
+    if (form === "trace" || form === "fastqNt" || form === "fastqOnt") {
       sections.push({ type: "link", href: "/read-quality", label: "Read Quality" });
     }
     sections.push({ type: "link", href: "/results", label: "Results" });

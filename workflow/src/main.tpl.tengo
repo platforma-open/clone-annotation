@@ -125,17 +125,24 @@ wf.body(func(args) {
 			threshold = defaultQualityThreshold
 		}
 
-		// One sequence per plate, well and chain, naming the reads that should
-		// become it. Built here rather than in the driver so the pattern is read
-		// in one place.
-		plan := clones.sequences(withIds, identity)
-
-		// The reads stage. The form picks the reader; every reader returns the same
-		// contract, so everything below is shared.
 		form := args.form
 		if is_undefined(form) {
 			form = "trace"
 		}
+
+		// One sequence per plate, well and chain, naming the reads that should
+		// become it. Built here rather than in the driver so the pattern is read
+		// in one place. A many-reads form plans pools: every file of a well (and
+		// declared chain) feeds one set of consensus sequences.
+		plan := undefined
+		if form == "fastqOnt" {
+			plan = clones.pools(withIds, identity)
+		} else {
+			plan = clones.sequences(withIds, identity)
+		}
+
+		// The reads stage. The form picks the reader; every reader returns the same
+		// contract, so everything below is shared.
 		reader := readers[form]
 		if is_undefined(reader) {
 			ll.panic("No reader for input form %v", form)
