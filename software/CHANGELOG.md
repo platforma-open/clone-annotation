@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.clone-annotation.software
 
+## 1.3.1
+
+### Patch Changes
+
+- 7516a4f: SDK upgrade: sequence-viewer search + folder upload
+
 ## 1.3.0
 
 ### Minor Changes
