@@ -56,8 +56,8 @@ self.body(func(inputs) {
 	return {
 		pairsTable: importFrame(inputs.pairs, pairCols.settings(sides, params.aminoAcid)),
 		clonesTable: importFrame(inputs.clones, cloneCols.settings(params.properties, sides, params.identityIsName, params.aminoAcid)),
-		plateSummaryTable: importFrame(inputs.plates, plateCols.settings(sides, params.identityIsName)),
-		plateMap: importFrame(inputs.wells, wellCols.settings(params.properties, sides)),
+		plateSummaryTable: importFrame(inputs.plates, plateCols.settings(sides, params.identityIsName, params.manyReads == true, params.chainsDeclared == true)),
+		plateMap: importFrame(inputs.wells, wellCols.settings(params.properties, sides, params.manyReads == true)),
 		variants: toPool.build()
 	}
 })

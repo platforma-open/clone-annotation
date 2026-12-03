@@ -2,32 +2,114 @@ ll := import("@platforma-sdk/workflow-tengo:ll")
 exec := import("@platforma-sdk/workflow-tengo:exec")
 assets := import("@platforma-sdk/workflow-tengo:assets")
 
+// The fewest reads a consensus is built from (KCA's minRecordsPerConsensus); the
+// split leaves smaller clusters out of the assembly, a rescue tie ignores them, and a
+// call needs as many. One value for all four.
+MIN_READS := 3
+
 // KCA (mitool's consensus assembler) settings per input form, as -O overrides.
 // Nanopore: a wide band and a cheap gap for indel-heavy reads, a k-mer seed that
-// tolerates errors, consensuses down to 3 % of a group's reads, no grey zone (the
-// discard limits equal the accept limits), and at least 3 reads per consensus.
+// tolerates errors, no grey zone (the discard limits equal the accept limits), and at
+// least MIN_READS reads per consensus. KCA runs per CDR3 cluster, so it keeps every
+// consensus whatever its share; the share bar is applied over the whole group (well x
+// locus) afterwards (SPLIT_SETTINGS.minShare).
 KCA_OVERRIDES := {
 	fastqOnt: [
 		"aAssemblerParameters.bandWidth=20",
 		"aAssemblerParameters.scoring.gapPenalty=-8",
 		"kMapParameters.neighbourhoodSize=6",
 		"positiveMinQualityShare=0.2",
-		"minRecordSharePerConsensus=0.03",
+		"minRecordSharePerConsensus=0",
 		"maxNormalizedAlignmentPenaltyForDiscardRecord=0.3",
 		"minAlignmentScoreForDiscardRecord=200",
-		"minRecordsPerConsensus=3"
+		"minRecordsPerConsensus=" + string(MIN_READS)
 	]
+}
+
+// How many_reads.py splits the reads before the assembly (split) and picks the kept
+// consensuses (contract), per input form.
+// - cutAtV: each read is cut where MiXCR's V alignment starts.
+// - CDR3 grouping: a CDR3 joins the first centre within max(distanceFloor,
+//   ceil(distanceShare x centre length)) edits that passes mitool's count test (each
+//   edit an error at Phred countTestQuality plus a background per substitution or
+//   indel, power countTestPower), or that differs only in homopolymer runs of at least
+//   homopolymerMin bases. A cluster with fewer than foldUnder reads with a CDR3 folds
+//   into the nearest larger one.
+// - Rescue: a read without a readable CDR3 joins the cluster whose CDR3 it contains;
+//   in a tie, clusters with fewer than tieMinReads reads with a CDR3 don't count.
+// - Then a cluster with fewer than dissolveUnder reads is dissolved and its reads left
+//   out (0 = off); a group with no cluster left stays whole.
+// - A consensus is kept when it holds at least minShare of its group's (well x locus)
+//   counted reads. Without chain names in the files, a side (heavy, or kappa and
+//   lambda) gets its own sequence with at least minSideReads counted reads and
+//   minSideShare of the well's.
+SPLIT_SETTINGS := {
+	fastqOnt: {
+		distanceFloor: 3,
+		distanceShare: 0.15,
+		countTestQuality: 7,
+		backgroundSubstitution: 0.001,
+		backgroundIndel: 0.00001,
+		countTestPower: 0.001,
+		homopolymerMin: 4,
+		foldUnder: 3,
+		tieMinReads: MIN_READS,
+		dissolveUnder: MIN_READS,
+		minShare: 0.03,
+		minSideReads: 10,
+		minSideShare: 0.1,
+		cutAtV: true
+	}
+}
+
+// A form's entry in one of the settings tables; a form without one is a bug.
+settingsFor := func(table, what, form) {
+	settings := table[form]
+	if is_undefined(settings) {
+		ll.panic("No %v settings for input form %v", what, form)
+	}
+	return settings
+}
+
+splitSettings := func(form) {
+	return settingsFor(SPLIT_SETTINGS, "split", form)
+}
+
+// How annotate.py (--multi-consensus) calls each side, per input form. Consensuses with
+// the same V, J and CDR3 count as one.
+// - A side's call is its largest productive consensus. It needs at least minCallShare
+//   of the side's counted reads, at least minCallReads reads (0 = no minimum), and the
+//   next productive consensus under maxSecondRatio of its reads.
+// - MiXCR's frame flag on the whole consensus counts only when its CDR3 lies within
+//   frameCdr3Shift nt of the CDR3 found on the domain, and its J starts at most
+//   frameJGap nt after its V.
+// - Without chain names, a well's heavy and light pair when each side has a sequence
+//   in at least pairMinWellShare of the set's wells.
+// - With chain names, a consensus of the other chain holding at least otherChainShare
+//   of the called chain's reads warns "Other chain in file", unless it is the main
+//   consensus of the well's other file.
+CALL_SETTINGS := {
+	fastqOnt: {
+		minCallShare: 0.5,
+		maxSecondRatio: 0.5,
+		minCallReads: MIN_READS,
+		frameCdr3Shift: 3,
+		frameJGap: 100,
+		pairMinWellShare: 0.1,
+		otherChainShare: 0.1
+	}
+}
+
+callSettings := func(form) {
+	return settingsFor(CALL_SETTINGS, "call", form)
 }
 
 // Builds the consensuses of every group in three batch jobs over all groups:
 // parse, consensus, export. A mitool job runs one command. `groups` maps a group
-// id to its FASTQ; the id becomes the CELL tag, which the export writes into each
-// consensus header next to its read support (W=).
+// id (a CDR3 cluster) to its FASTQ; the id becomes the CELL tag, which the export
+// writes into each consensus header next to its read support (W=).
 build := func(groups, form) {
-	overrides := KCA_OVERRIDES[form]
-	if is_undefined(overrides) {
-		ll.panic("No consensus settings for input form %v", form)
-	}
+	overrides := settingsFor(KCA_OVERRIDES, "consensus", form)
 
 	// memory-from-limits sizes the JVM heap from the RAM requested here, not from
 	// the whole host.
@@ -57,7 +139,7 @@ build := func(groups, form) {
 		inMediumQueue().
 		printErrStreamToStdout().
 		arg("consensus").
-		arg("--threads").argWithVar("{system.cpu}").
+		arg("--threads").argExpr("{system.cpu}").
 		arg("-g").arg("CELL").
 		arg("-a").arg("R1")
 	for o in overrides {
@@ -89,5 +171,8 @@ build := func(groups, form) {
 }
 
 export {
+	MIN_READS: MIN_READS,
+	splitSettings: splitSettings,
+	callSettings: callSettings,
 	build: build
 }

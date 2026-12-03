@@ -80,22 +80,43 @@ def translate(nucleotide):
 MIN_USABLE = 100
 
 
+def iter_fastq(handle):
+    """Each record of a FASTQ stream as (name, bases, quality). A record is four lines:
+    @name, bases, +, quality; one whose first line is not a header is skipped."""
+    while True:
+        header = handle.readline()
+        if not header:
+            return
+        bases = handle.readline().strip()
+        handle.readline()
+        quality = handle.readline().strip()
+        if header.startswith("@"):
+            yield header[1:].strip(), bases, quality
+
+
 def read_fastq_records(path):
-    """Every record's (bases, quality) from a FASTQ file, in file order. A record
-    is four lines: @header, bases, +, quality. One record per file for a per-file
-    set, many for a combined file."""
+    """Every record's (bases, quality) from a FASTQ file, in file order. One record
+    per file for a per-file set, many for a combined file."""
     if not path.exists():
         return []
-    lines = read_file_text(path).splitlines()
-    records = []
-    for i in range(0, len(lines) - 3, 4):
-        if lines[i].startswith("@"):
-            records.append((lines[i + 1].strip().upper(), lines[i + 3].strip()))
-    return records
+    with open_text(path) as handle:
+        return [(bases.upper(), quality) for _, bases, quality in iter_fastq(handle)]
 
 
 def mean_quality(qual):
     return round(sum(ord(c) - 33 for c in qual) / len(qual), 1) if qual else 0.0
+
+
+def six_frames(seq_id, bases):
+    """The FASTA records `>id|frame` of every frame long enough to hold a domain:
+    frames 0-2 on the strand as given, 3-5 on its reverse complement."""
+    reverse = bases.translate(COMPLEMENT)[::-1]
+    records = []
+    for frame in range(6):
+        protein = translate((bases if frame < 3 else reverse)[frame % 3:])
+        if len(protein) >= MIN_PROTEIN:
+            records.append(">%s|%d\n%s\n" % (seq_id, frame, protein))
+    return records
 
 
 def trim(quality, floor):
@@ -197,11 +218,7 @@ def build(plan, manifest, files, combined=False, amino_acid=False, fastq=False, 
             frames.append(">%s|0\n%s\n" % (seq_id, bases))
             continue
         nucleotides.append(">%s\n%s\n" % (seq_id, bases))
-        reverse = bases.translate(COMPLEMENT)[::-1]
-        for frame in range(6):
-            protein = translate((bases if frame < 3 else reverse)[frame % 3:])
-            if len(protein) >= MIN_PROTEIN:
-                frames.append(">%s|%d\n%s\n" % (seq_id, frame, protein))
+        frames.extend(six_frames(seq_id, bases))
     return sequences, set_aside, reads, nucleotides, frames
 
 

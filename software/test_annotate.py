@@ -1723,9 +1723,11 @@ def test_a_clone_carries_the_verdict_of_its_best_well():
 
 
 def test_every_reason_is_explained_in_priority_order():
-    from annotate import WARNING_REASONS, FAILED_REASONS, MIXED_LIMIT, reason_help
+    from annotate import (WARNING_REASONS, FAILED_REASONS, MANY_READS_ONLY, MIXED_LIMIT,
+                          reason_help)
     help_ = reason_help()
-    check("one entry per reason", [h["label"] for h in help_], FAILED_REASONS + WARNING_REASONS)
+    check("one entry per reason", [h["label"] for h in help_],
+          [r for r in FAILED_REASONS + WARNING_REASONS if r not in MANY_READS_ONLY])
     check("none left empty", all(h["help"] for h in help_), True)
     mixed = [h for h in help_ if h["label"] == "Mixed sequence"][0]
     check("the limit in the text is the one in force", str(MIXED_LIMIT) in mixed["help"], True)

@@ -9,8 +9,17 @@ FEATURES := ["VDJRegion", "FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
 SHOWN := {
 	plate: true, well: true, detectedChain: true, qcReason: true, pairStatus: true, source: true, meanQuality: true,
 	regionStatus: true, productive: true, mixedPositions: true, vGene: true, jGene: true,
-	aa_VDJRegion: true, aa_CDR3: true, nt_VDJRegion: true, nt_CDR3: true
+	aa_VDJRegion: true, aa_CDR3: true, nt_VDJRegion: true, nt_CDR3: true,
+	readSupport: true, callShare: true, consensuses: true, filesMerged: true, frameshift: true,
+	sideCounted: true, totalReads: true
 }
+
+// A many-reads sequence (nanopore) is a consensus: its quality is mitool's consensus
+// quality, on a higher scale than single reads, and its length the consensus's. The
+// fields only a Sanger trace sets (double peaks, the read a sequence came from, its
+// quality scale, forward / reverse disagreements, unused reads) are not shown.
+CONSENSUS_LABELS := { meanQuality: "Mean Consensus Quality", length: "Consensus Length" }
+SANGER_ONLY := { mixedPositions: true, source: true, qualityScale: true, mismatches: true, extraReads: true }
 
 // Plate and Well already say which row it is; the key adds nothing to read.
 axisSpec := {
@@ -30,7 +39,9 @@ priority := func(column) {
 		pairStatus: 970, pairedWith: 960, chainMismatch: 950,
 		source: 900, length: 890, meanQuality: 880, qualityScale: 870,
 		mismatches: 860, extraReads: 850, note: 840,
-		regionStatus: 800, observedChain: 790, frame: 780,
+		readSupport: 879, sideCounted: 878, totalReads: 877, callShare: 876, consensuses: 875,
+		filesMerged: 874,
+		regionStatus: 800, observedChain: 790, frame: 780, frameshift: 776,
 		productive: 775, stopRegion: 774, mixedPositions: 773,
 		vGene: 700, dGene: 690, jGene: 680,
 		vHit: 677, dHit: 676, jHit: 675, mixcrChains: 670, vAlignment: 660
@@ -41,11 +52,14 @@ priority := func(column) {
 	return 500
 }
 
-col := func(column, valueType, label) {
+col := func(column, valueType, label, ...format) {
 	annotations := {
 		"pl7.app/label": label,
 		"pl7.app/table/visibility": SHOWN[column] == true ? "default" : "optional",
 		"pl7.app/table/orderPriority": string(priority(column))
+	}
+	if len(format) > 0 {
+		annotations["pl7.app/format"] = format[0]
 	}
 	description := help.describe(help.SEQUENCE, column)
 	if !is_undefined(description) {
@@ -71,6 +85,8 @@ settings := func(properties, ...opts) {
 	// An amino-acid set has no nucleotide and no MiXCR germline, so the gene,
 	// flank and nt columns would all be blank and are left out.
 	aminoAcid := len(opts) > 1 ? opts[1] : false
+	// A many-reads set (nanopore) builds each sequence from a consensus of many reads.
+	manyReads := len(opts) > 2 ? opts[2] : false
 	columns := [
 		col("plate", "String", "Plate"),
 		col("well", "String", nameId ? "Sequence ID" : "Well"),
@@ -94,6 +110,34 @@ settings := func(properties, ...opts) {
 		col("stopRegion", "String", "Stop Codon in"),
 		col("mixedPositions", "Long", "Mixed Positions in CDR3")
 	]
+
+	if manyReads {
+		columns = append(columns, col("readSupport", "Long", "Reads in Main Consensus"))
+		columns = append(columns, col("sideCounted", "Long", "Counted Reads"))
+		columns = append(columns, col("totalReads", "Long", "Total Reads"))
+		columns = append(columns, col("callShare", "Double", "Share of Main Consensus", ".0%"))
+		columns = append(columns, col("consensuses", "Long", "Consensuses"))
+		columns = append(columns, col("filesMerged", "Long", "Files in Well"))
+		columns = append(columns, col("frameshift", "String", "Frameshift"))
+		kept := []
+		for c in columns {
+			if SANGER_ONLY[c.column] {
+				continue
+			}
+			if !is_undefined(CONSENSUS_LABELS[c.column]) {
+				c.spec.annotations["pl7.app/label"] = CONSENSUS_LABELS[c.column]
+			}
+			if c.column == "productive" {
+				c.spec.annotations["pl7.app/description"] = help.describe(help.SEQUENCE, "productiveManyReads")
+			} else if c.column == "meanQuality" {
+				c.spec.annotations["pl7.app/description"] = help.describe(help.SEQUENCE, "consensusQuality")
+			} else if c.column == "length" {
+				c.spec.annotations["pl7.app/description"] = help.describe(help.SEQUENCE, "consensusLength")
+			}
+			kept = append(kept, c)
+		}
+		columns = kept
+	}
 
 	if !aminoAcid {
 		columns = append(columns, col("flank5Nt", "Long", "Read nt before the Domain"))
@@ -133,6 +177,8 @@ settings := func(properties, ...opts) {
 }
 
 export {
+	CONSENSUS_LABELS: CONSENSUS_LABELS,
+	SANGER_ONLY: SANGER_ONLY,
 	axisSpec: axisSpec,
 	settings: settings
 }

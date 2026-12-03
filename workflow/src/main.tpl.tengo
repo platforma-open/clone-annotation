@@ -18,6 +18,8 @@ readerFastaNt := import(":reader-fasta-nt")
 readerFastaAa := import(":reader-fasta-aa")
 readerFastqNt := import(":reader-fastq-nt")
 readerFastqOnt := import(":reader-fastq-ont")
+consensus := import(":consensus")
+mixcr := import(":mixcr")
 
 // One reader per input form. Each writes the same reads-stage contract, so the
 // whole annotate -> pair -> collapse -> emit tail is shared. Modelled on
@@ -36,6 +38,7 @@ traceFilesTpl := assets.importTemplate(":trace-files")
 
 // Phred 20 is the conventional Sanger floor: one wrong base in a hundred.
 defaultQualityThreshold := 20
+manyReadsQualityThreshold := 10
 defaultScheme := "imgt"
 defaultSpecies := "hsa"
 
@@ -123,22 +126,25 @@ wf.body(func(args) {
 	}
 
 	if len(traces) > 0 {
-		threshold := args.qualityThreshold
-		if is_undefined(threshold) {
-			threshold = defaultQualityThreshold
-		}
-
 		form := args.form
 		if is_undefined(form) {
 			form = "trace"
+		}
+
+		// A Sanger read is trimmed at the threshold; a nanopore read below it is dropped.
+		threshold := args.qualityThreshold
+		if is_undefined(threshold) {
+			threshold = form == "fastqOnt" ? manyReadsQualityThreshold : defaultQualityThreshold
 		}
 
 		// One sequence per plate, well and chain, naming the reads that should
 		// become it. Built here rather than in the driver so the pattern is read
 		// in one place. A many-reads form plans pools: every file of a well (and
 		// declared chain) feeds one set of consensus sequences.
+		// A nanopore set: each sequence is a consensus of many reads.
+		isManyReads := form == "fastqOnt"
 		plan := undefined
-		if form == "fastqOnt" {
+		if isManyReads {
 			plan = clones.pools(withIds, identity)
 		} else {
 			plan = clones.sequences(withIds, identity)
@@ -156,20 +162,27 @@ wf.body(func(args) {
 		// and annotate.py collapses on amino acid.
 		isAminoAcid := form == "fastaAa"
 
+		// The nanopore reader aligns reads with MiXCR, so it needs the species too.
+		species := args.species
+		if is_undefined(species) {
+			species = defaultSpecies
+		}
+
 		contract := reader.read({
 			blobs: blobs,
 			manifest: manifest,
 			plan: plan,
 			threshold: threshold,
 			combined: args.fileShape == "combined",
-			form: form
+			form: form,
+			species: species
 		})
 		outputs.traceReport = contract.reportContent
 
 		readsBuilder := pframes.pFrameBuilder()
 		for id, column in xsv.importFile(
 			contract.reads, "tsv",
-			readCols.settings(threshold), { splitDataAndSpec: true }
+			readCols.settings(threshold, isManyReads), { splitDataAndSpec: true }
 		) {
 			readsBuilder.add(id, column.spec, column.data)
 		}
@@ -178,10 +191,6 @@ wf.body(func(args) {
 		scheme := args.numberingScheme
 		if is_undefined(scheme) {
 			scheme = defaultScheme
-		}
-		species := args.species
-		if is_undefined(species) {
-			species = defaultSpecies
 		}
 
 		anarciSw := assets.importSoftware("@platforma-open/milaboratories.software-anarci:main")
@@ -281,38 +290,17 @@ wf.body(func(args) {
 				run()
 
 			mixcrAlign := func(input, boundary, output) {
-				return exec.builder().
-					software(mixcrSw).
-					env("MI_USE_SYSTEM_CA", "true").
-					secret("MI_LICENSE", "MI_LICENSE").
-					addFile(input.name, input.file).
-					arg("align").
-					arg("-p").arg("generic-amplicon").
-					arg("--species").arg(species).
-					arg("--rna").
-					arg("--floating-left-alignment-boundary").
-					// The right boundary takes a required value; passing the flag bare makes it
-					// swallow the next argument. `J` for the main align (read cut to the domain),
-					// `C` for the constant align (full read ending in the constant region).
-					arg("--floating-right-alignment-boundary").arg(boundary).
-					// Required by the generic-amplicon preset: its bundle fails validation at
-					// align time without an assembling feature, even though this block runs no
-					// assemble step. CDR3 is the standard choice.
-					arg("--assemble-clonotypes-by").arg("CDR3").
+				return mixcr.align({
+					software: mixcrSw,
+					preset: "generic-amplicon",
+					species: species,
+					boundary: boundary,
+					input: input,
+					output: output,
 					// Without this the FASTA header is thrown away during alignment and
 					// `-descrsR1` has nothing to export, so the join loses its key.
-					arg("-OsaveOriginalReads=true").
-					// A sequence built from one read covers one end of the domain and
-					// may stop short of CDR3. Dropping those would lose a fifth of a
-					// real plate from the germline half without saying so.
-					arg("--keep-non-CDR3-alignments").
-					arg("--threads").argExpr("{system.cpu}").
-					arg(input.name).
-					arg(output).
-					saveFile(output).
-					printErrStreamToStdout().
-					inMediumQueue().
-					run()
+					extra: ["-OsaveOriginalReads=true"]
+				})
 			}
 
 			align := mixcrAlign(
@@ -325,7 +313,7 @@ wf.body(func(args) {
 			// The C gene and isotype, from the constant align's full-read alignments. Only these
 			// two are taken; the V(D)J of this pass is ignored (the main align gives it). Empty
 			// for a read whose tail is not a real constant, which is the honest answer.
-			exportedConstant := exec.builder().
+			constantExport := exec.builder().
 				software(mixcrSw).
 				env("MI_USE_SYSTEM_CA", "true").
 				secret("MI_LICENSE", "MI_LICENSE").
@@ -334,7 +322,20 @@ wf.body(func(args) {
 				arg("-descrsR1").
 				arg("-cGene").
 				arg("-cHit").
-				arg("-isotype").arg("primary").
+				arg("-isotype").arg("primary")
+			// A nanopore set's calling stage also reads MiXCR's frame flags over the full
+			// consensus, with where MiXCR puts CDR3 and its V and J alignments for the
+			// flags' guard. The alignments stay last: they take no argument.
+			if isManyReads {
+				constantExport.
+					arg("-isOOF").arg("VDJRegionInFrame").
+					arg("-hasStops").arg("VDJRegionInFrame").
+					arg("-positionOf").arg("CDR3Begin").
+					arg("-positionOf").arg("CDR3End").
+					arg("-vAlignment").
+					arg("-jAlignment")
+			}
+			exportedConstant := constantExport.
 				arg("constant.vdjca").
 				arg("constant.tsv").
 				saveFile("constant.tsv").
@@ -348,7 +349,7 @@ wf.body(func(args) {
 			// no-argument `-vAlignment` stays last before the positionals; a mutation
 			// flag placed there would swallow the input file. The gene-feature strings
 			// must match MIXCR_PARAM_FIELDS in annotate.py.
-			exported := exec.builder().
+			mainExport := exec.builder().
 				software(mixcrSw).
 				env("MI_USE_SYSTEM_CA", "true").
 				secret("MI_LICENSE", "MI_LICENSE").
@@ -384,7 +385,15 @@ wf.body(func(args) {
 				// inside FR1, so MiXCR marks the whole VDJRegion uncovered but still covers
 				// CDR1 through CDR3. annotate.py extends V over FR1 and J over the tail.
 				arg("-nFeature").arg("{CDR1Begin:CDR3End}").
-				arg("-nAnnotationString").arg("Segments").arg("{CDR1Begin:CDR3End}").
+				arg("-nAnnotationString").arg("Segments").arg("{CDR1Begin:CDR3End}")
+			// A nanopore set: where this pass puts CDR3 on the domain cut, which the frame
+			// flags' guard compares with the full-consensus pass.
+			if isManyReads {
+				mainExport.
+					arg("-positionOf").arg("CDR3Begin").
+					arg("-positionOf").arg("CDR3End")
+			}
+			exported := mainExport.
 				// Raw V/D/J alignments and the read, for the germline mismatch track.
 				// annotate.py rebuilds the germline from these; the feature-based germline
 				// export cannot reach CDR3, but the alignments cover it.
@@ -410,6 +419,28 @@ wf.body(func(args) {
 				arg("--constant").arg("constant.tsv")
 		}
 
+		// A nanopore set without chain tokens: its reads show which sides each well
+		// has, so a well's heavy and light sequences pair when each side shows in enough
+		// of the set's wells.
+		if isManyReads && !chainsDeclared {
+			annotated.
+				arg("--pair-by-side").
+				arg("--pair-min-well-share").arg(string(consensus.callSettings(form).pairMinWellShare))
+		}
+		// A nanopore set lists several consensuses per sequence; the calling stage picks
+		// each side's sequence with these cut-offs.
+		if isManyReads {
+			call := consensus.callSettings(form)
+			annotated.
+				arg("--multi-consensus").
+				arg("--min-call-share").arg(string(call.minCallShare)).
+				arg("--max-second-ratio").arg(string(call.maxSecondRatio)).
+				arg("--min-call-reads").arg(string(call.minCallReads)).
+				arg("--consensus-min-reads").arg(string(consensus.MIN_READS)).
+				arg("--other-chain-share").arg(string(call.otherChainShare)).
+				arg("--frame-cdr3-shift").arg(string(call.frameCdr3Shift)).
+				arg("--frame-j-gap").arg(string(call.frameJGap))
+		}
 		if chainsDeclared {
 			annotated.arg("--chains-declared")
 		}
@@ -428,7 +459,7 @@ wf.body(func(args) {
 		// with its filtering, sorting and column chooser.
 		imported := xsv.importFile(
 			annotatedRun.getFile("sequences.tsv"), "tsv",
-			sequenceCols.settings(allProps, args.identityIsName, isAminoAcid),
+			sequenceCols.settings(allProps, args.identityIsName, isAminoAcid, isManyReads),
 			{ splitDataAndSpec: true }
 		)
 
@@ -446,7 +477,7 @@ wf.body(func(args) {
 		if is_undefined(label) || label == "" {
 			label = "Clone Annotation"
 		}
-		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid }
+		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid, manyReads: isManyReads, chainsDeclared: chainsDeclared }
 		if len(allProps) > 0 {
 			params.properties = allProps
 		}

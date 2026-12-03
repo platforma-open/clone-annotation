@@ -257,9 +257,7 @@ pools := func(traces, ...opts) {
 				plate: f.plate,
 				well: f.well,
 				chain: f.chain,
-				extra: 0,
 				pairKey: pairKey,
-				recordIndex: 0,
 				files: []
 			}
 			byKey[key] = pool

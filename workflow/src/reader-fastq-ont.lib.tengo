@@ -1,21 +1,27 @@
 exec := import("@platforma-sdk/workflow-tengo:exec")
 assets := import("@platforma-sdk/workflow-tengo:assets")
-fmt := import("fmt")
+render := import("@platforma-sdk/workflow-tengo:render")
+canonical := import("@platforma-sdk/workflow-tengo:canonical")
 consensus := import(":consensus")
+mixcr := import(":mixcr")
 tracy := import(":tracy")
+
+consensusTpl := assets.importTemplate(":consensus-clusters")
 
 // Where the staged FASTQ files sit inside the job.
 filesDir := "files"
 
-// Reads a nanopore set into the shared reads-stage contract. Each pool (every
-// file of a well, or of a well and declared chain) becomes a set of consensus
-// sequences, and the pool's sequence is, for now, the consensus built from the
-// most reads; the calling stage will choose among them instead.
+// Reads a nanopore set into the shared reads-stage contract. Every read of a pool (every
+// file of a well, or of a well and declared chain) is aligned with MiXCR, kept when it
+// has a V and a J (or C) on one locus, oriented, and split by pool, locus and CDR3
+// cluster. Each cluster becomes a set of consensus sequences; every kept consensus is a
+// candidate of its pool's sequence, and the calling stage (annotate.py) picks among them.
 read := func(input) {
 	manyReadsSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:many-reads")
+	mixcrSw := assets.importSoftware("@platforma-open/milaboratories.software-mixcr:memory-from-limits")
+	settings := consensus.splitSettings(input.form)
 
-	// One FASTQ per pool, named by the pool's place in the plan, so its name is
-	// known here. Filtering and orienting will go into this job.
+	// Every read in one FASTQ, named by its pool and file, for one MiXCR run.
 	pools := exec.builder().
 		software(manyReadsSw).
 		writeFile(tracy.planName, input.plan).
@@ -23,52 +29,108 @@ read := func(input) {
 		arg("pools").
 		arg(filesDir).
 		arg(tracy.planName).
-		saveFile("prestep.json").
+		saveFile("reads.fastq").
 		inMediumQueue()
 	for id, blob in input.blobs {
 		pools.addFile(filesDir + "/" + id, blob)
 	}
-	poolIds := []
-	for i := 0; i < len(input.plan); i++ {
-		poolId := fmt.sprintf("p%05d", i)
-		poolIds = append(poolIds, poolId)
-		pools.saveFile(poolId + ".fastq")
-	}
 	pooled := pools.run()
 
-	groups := {}
-	for poolId in poolIds {
-		groups[poolId] = pooled.getFile(poolId + ".fastq")
-	}
-	consensusFastq := consensus.build(groups, input.form)
+	// The block's align arguments with the nanopore preset, on the full read with the
+	// right boundary at C.
+	aligned := mixcr.align({
+		software: mixcrSw,
+		preset: "generic-ont",
+		species: input.species,
+		boundary: "C",
+		input: { name: "reads.fastq", file: pooled.getFile("reads.fastq") },
+		output: "reads.vdjca",
+		resources: { onCPU: { cpu: 8, ram: "8GiB" } }
+	})
 
-	run := exec.builder().
-		software(manyReadsSw).
-		addFile("consensus.fastq", consensusFastq).
-		addFile("prestep.json", pooled.getFile("prestep.json")).
-		writeFile(tracy.planName, input.plan).
-		writeFile(tracy.manifestName, input.manifest).
-		arg("contract").
-		arg("consensus.fastq").
-		arg(tracy.planName).
-		arg(tracy.manifestName).
-		arg("prestep.json").
-		saveFile(tracy.reportName).
-		saveFile(tracy.peaksName).
-		saveFile(tracy.readsName).
-		saveFile(tracy.framesName).
-		saveFile(tracy.nucleotideName).
-		saveFileContent(tracy.reportName).
+	// One row per aligned read, matched to the read by its index in reads.fastq.
+	exported := exec.builder().
+		software(mixcrSw).
+		env("MI_USE_SYSTEM_CA", "true").
+		secret("MI_LICENSE", "MI_LICENSE").
+		resources({ onCPU: { cpu: 2, ram: "4GiB" } }).
+		addFile("reads.vdjca", aligned.getFile("reads.vdjca")).
+		arg("exportAlignments").
+		arg("--drop-default-fields").
+		arg("-readId").
+		arg("-vHit").
+		arg("-jHit").
+		arg("-cHit").
+		arg("-nFeature").arg("CDR3").
+		arg("-targetSequences").
+		// Where the V alignment starts, for the cut at the V gene.
+		arg("-vAlignment").
+		arg("reads.vdjca").
+		arg("alignments.tsv").
+		saveFile("alignments.tsv").
+		printErrStreamToStdout().
 		inMediumQueue().
 		run()
 
+	// The read set, split by pool, locus and CDR3 cluster. The clusters' names are known
+	// only once this has run, so the assembly is built by a template that receives them.
+	splitter := exec.builder().
+		software(manyReadsSw).
+		resources({ onCPU: { cpu: 1, ram: "4GiB" } }).
+		addFile("reads.fastq", pooled.getFile("reads.fastq")).
+		addFile("alignments.tsv", exported.getFile("alignments.tsv")).
+		arg("split").
+		arg("reads.fastq").
+		arg("alignments.tsv").
+		arg("--distance-floor").arg(string(settings.distanceFloor)).
+		arg("--distance-share").arg(string(settings.distanceShare)).
+		arg("--count-test-quality").arg(string(settings.countTestQuality)).
+		arg("--background-substitution").arg(string(settings.backgroundSubstitution)).
+		arg("--background-indel").arg(string(settings.backgroundIndel)).
+		arg("--count-test-power").arg(string(settings.countTestPower)).
+		arg("--homopolymer-min").arg(string(settings.homopolymerMin)).
+		arg("--fold-under").arg(string(settings.foldUnder)).
+		arg("--dissolve-under").arg(string(settings.dissolveUnder)).
+		arg("--min-reads").arg(string(consensus.MIN_READS)).
+		arg("--tie-min-reads").arg(string(settings.tieMinReads)).
+		// The Quality threshold: reads under it (mean quality, averaged as error
+		// probabilities) are dropped before the grouping.
+		arg("--min-read-quality").arg(string(input.threshold)).
+		writeFile(tracy.planName, input.plan).
+		arg("--plan").arg(tracy.planName)
+	if settings.cutAtV == true {
+		splitter.arg("--cut-at-v")
+	}
+	split := splitter.
+		saveFile(tracy.readsName).
+		saveFileSet("clusters", "^cl_[A-Za-z0-9_]+\\.fastq$").
+		saveFile("split.json").
+		printErrStreamToStdout().
+		inMediumQueue().
+		run()
+
+	built := render.create(consensusTpl, {
+		clusters: split.getFileSet("clusters"),
+		split: split.getFile("split.json"),
+		// Canonical JSON, so the template's inputs are the same bytes on every render.
+		params: canonical.encode({
+			form: input.form,
+			minShare: settings.minShare,
+			minSideReads: settings.minSideReads,
+			minSideShare: settings.minSideShare,
+			plan: input.plan,
+			manifest: input.manifest
+		})
+	})
+
 	return {
-		nucleotide: run.getFile(tracy.nucleotideName),
-		frames: run.getFile(tracy.framesName),
-		peaks: run.getFile(tracy.peaksName),
-		reads: run.getFile(tracy.readsName),
-		report: run.getFile(tracy.reportName),
-		reportContent: run.getFileContent(tracy.reportName)
+		nucleotide: built.output("nucleotide"),
+		frames: built.output("frames"),
+		peaks: built.output("peaks"),
+		// One row per read, every read: Read Quality's histograms.
+		reads: split.getFile(tracy.readsName),
+		report: built.output("report"),
+		reportContent: built.output("reportContent")
 	}
 }
 
