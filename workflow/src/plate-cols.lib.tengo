@@ -20,13 +20,27 @@ COLUMNS := [
 	{ column: "lightPassed", type: "Long", label: "Light Passed", side: "light",
 		description: "Wells with a light chain that was read, annotated and productive, whatever the other chain did." },
 	{ column: "warning", type: "Long", label: "Warning",
-		description: "Probably usable, but check them first. Reasons: Mixed sequence, Chain label disagrees, Ambiguous pairing." },
+		description: "Probably usable, but check them first. Reasons: Mixed sequence, Chain label disagrees, Ambiguous pairing.",
+		manyReadsDescription: "Probably usable, but check them first. Reasons: Ambiguous pairing.",
+		chainNamesDescription: "Probably usable, but check them first. Reasons: Chain label disagrees (swapped), Ambiguous pairing, Other chain in file, Named chain in minority." },
 	{ column: "failed", type: "Long", label: "Failed",
-		description: "No usable antibody. Reasons: Low read quality, Annotation failed, Incomplete domain, Non productive, Missing chain. A missing germline is not a failure." },
-	{ column: "usableReadsShare", type: "Double", label: "Usable Reads, %", format: ".0%",
+		description: "No usable antibody. Reasons: Low read quality, Annotation failed, Incomplete domain, Non productive, Missing chain. A missing germline is not a failure.",
+		manyReadsDescription: "No usable antibody. Reasons: No consensus, Annotation failed, Incomplete domain, Frameshift in the consensus, Stop codon, Competing consensus, Low share of main consensus, Missing chain. A missing germline is not a failure.",
+		chainNamesDescription: "No usable antibody. Reasons: No consensus, Named chain not found, Annotation failed, Incomplete domain, Frameshift in the consensus, Stop codon, Competing consensus, Low share of main consensus, Missing chain. A missing germline is not a failure." },
+	{ column: "usableReadsShare", type: "Double", label: "Usable Reads, %", format: ".0%", sanger: true,
 		description: "Files that kept at least 100 bases after trimming at the quality threshold. A low share points to the sequencing run, not to the antibodies." },
-	{ column: "mergedShare", type: "Double", label: "Merged, %", format: ".0%",
+	{ column: "mergedShare", type: "Double", label: "Merged, %", format: ".0%", sanger: true,
 		description: "Sequences built from both the forward and the reverse read, out of all sequences with a read. A low share points to reads that do not overlap or to one failing primer." },
+	{ column: "keptReadsShare", type: "Double", label: "Reads Used, %", format: ".0%", manyReads: true,
+		description: "Reads used in a consensus the well keeps, out of all reads. Reads are dropped when no V and J (or C) gene is found on one chain, when they fit no clone of their well, or when their consensus is too small to keep." },
+	{ column: "multiConsensusWells", type: "Long", label: "Wells With Multiple Consensuses", manyReads: true,
+		description: "Wells where a chain side has more than one consensus: another clone or an artefact beside the main consensus." },
+	{ column: "totalReads", type: "Long", label: "Total Reads", manyReads: true,
+		description: "Reads in the plate's files." },
+	{ column: "meanReadQuality", type: "Double", label: "Mean Read Quality", manyReads: true,
+		description: "Mean quality of the plate's reads, before any read is dropped. Each read's quality is averaged as error probabilities, as basecallers do." },
+	{ column: "medianReadLength", type: "Long", label: "Median Read Length", manyReads: true,
+		description: "Median length of the plate's reads, before any read is dropped." },
 	{ column: "mainProblem", type: "String", label: "Main Problem",
 		description: "The most common reason among the failed wells, or among those with a warning where none failed." },
 	{ column: "uniqueAntibodies", type: "Long", label: "Unique Antibodies",
@@ -39,6 +53,11 @@ COLUMNS := [
 settings := func(sides, ...opts) {
 	// A name-keyed set has one row, no plate; its wells are names (option B).
 	nameId := len(opts) > 0 ? opts[0] : false
+	// A many-reads set (nanopore) has no forward/reverse merge and no per-file trim:
+	// its read columns replace those two.
+	manyReads := len(opts) > 1 ? opts[1] : false
+	// A many-reads set whose file names give the chain has reasons the others can't get.
+	chainNames := len(opts) > 2 ? opts[2] : false
 	has := { heavy: true, light: true }
 	if !is_undefined(sides) {
 		has = {}
@@ -51,13 +70,22 @@ settings := func(sides, ...opts) {
 		if !is_undefined(c.side) && has[c.side] != true {
 			continue
 		}
+		if (c.manyReads == true && !manyReads) || (c.sanger == true && manyReads) {
+			continue
+		}
 		label := c.label
 		if nameId && c.column == "wells" {
 			label = "Sequences"
 		}
+		description := c.description
+		if manyReads && chainNames && !is_undefined(c.chainNamesDescription) {
+			description = c.chainNamesDescription
+		} else if manyReads && !is_undefined(c.manyReadsDescription) {
+			description = c.manyReadsDescription
+		}
 		annotations := {
 			"pl7.app/label": label,
-			"pl7.app/description": c.description,
+			"pl7.app/description": description,
 			"pl7.app/table/visibility": "default",
 			"pl7.app/table/orderPriority": string(1000 - 10 * i)
 		}

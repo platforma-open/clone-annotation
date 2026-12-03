@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import {
   DEFAULT_NAME,
-  DEFAULT_QUALITY_THRESHOLD,
+  defaultQualityThreshold,
   EXPORT_WELLS_OPTIONS,
+  isManyReadsForm,
   NUMBERING_SCHEME_OPTIONS,
+  recordCheckKeyFor,
+  recordCheckPending,
   SPECIES_OPTIONS,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
+  PlAlert,
   PlBlockPage,
   PlBtnGhost,
   PlDropdown,
@@ -32,6 +36,31 @@ const files = computed(() =>
     ? describeCombined(app.model.data.fastaHeaders ?? [], compiled.value.pattern)
     : describeSelection(app.model.data.traceFiles ?? [], compiled.value.pattern),
 );
+
+// Prerun reads a few files of a "One sequence per file" set and names the first one
+// holding a second record. Shown only for the files selected now, so a result from
+// before a format or file change does not linger.
+const multiRecordFile = computed(() => {
+  const result = app.model.outputs.recordCheck;
+  const key = recordCheckKeyFor(app.model.data);
+  return key !== undefined && result?.key === key ? result.file : undefined;
+});
+
+// Run is off until the check is done (the model's args); this says why.
+const checkingFiles = computed(() => recordCheckPending(app.model.data));
+
+// A checked file that can't be uploaded (moved, deleted or changed after it was
+// picked) fails for good, so the check never runs and Run stays off. Says why,
+// instead of "Checking" with no end. The upload error names a missing file's path but
+// not a changed file, so the message names neither. Any other error gets one general
+// reason: its raw text can be long and means little to the user.
+const uploadError = computed(() => {
+  const message = app.model.outputErrors.recordCheckImports?.message;
+  if (message === undefined) return undefined;
+  if (message.includes("MTimeError")) return "a file changed after it was picked";
+  if (message.includes("NoFileForUploading")) return "a file is no longer where it was picked from";
+  return "a file could not be uploaded";
+});
 </script>
 
 <template>
@@ -56,6 +85,22 @@ const files = computed(() =>
         Settings
       </PlBtnGhost>
     </template>
+
+    <PlAlert
+      v-if="checkingFiles && uploadError"
+      type="error"
+      data-testid="record-check-upload-error"
+    >
+      The files can't be checked: {{ uploadError }}. Run stays off until the files are imported
+      again.
+    </PlAlert>
+    <PlAlert v-else-if="checkingFiles" type="info" data-testid="record-check-alert">
+      Checking the input files. Run is available once the check is done.
+    </PlAlert>
+    <PlAlert v-else-if="multiRecordFile" type="warn" data-testid="multi-record-alert">
+      Some files hold more than one record ({{ multiRecordFile }}). "One sequence per file" format
+      might not be the best choice for this data
+    </PlAlert>
 
     <div class="grid-area">
       <FilesTable :files="files" />
@@ -99,12 +144,19 @@ const files = computed(() =>
       label="Quality threshold"
       :min-value="0"
       :max-value="60"
-      :placeholder="String(DEFAULT_QUALITY_THRESHOLD)"
+      :placeholder="String(defaultQualityThreshold(app.model.data.form))"
     >
       <template #tooltip>
-        The error rate allowed in the part of each read that is kept. At 20, the default, that is
-        about 1 error in 100 bases. The block cuts off the read ends and keeps the stretch that
-        stays within this rate. Raise it for fewer errors, or lower it to keep longer reads.
+        <template v-if="isManyReadsForm(app.model.data.form)">
+          Reads whose mean quality is below this are dropped before they are grouped. At 10, the
+          default cut-off, it allows about 1 error in 10 bases. Raise it to keep only better reads,
+          or set 0 to keep every read.
+        </template>
+        <template v-else>
+          The error rate allowed in the part of each read that is kept. At 20, the default, that is
+          about 1 error in 100 bases. The block cuts off the read ends and keeps the stretch that
+          stays within this rate. Raise it for fewer errors, or lower it to keep longer reads.
+        </template>
       </template>
     </PlNumberField>
 

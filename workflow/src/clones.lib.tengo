@@ -227,9 +227,56 @@ sequences := func(traces, ...opts) {
 	return out
 }
 
+// The many-reads plan: one pool of reads per well, or per well and declared chain
+// when the pattern names a chain. A pool takes every file placed there, so no file
+// is left unused, and direction is not read: a nanopore read covers the whole chain.
+//
+// Traces must carry `id`, as for `sequences`.
+pools := func(traces, ...opts) {
+	identity := len(opts) > 0 ? opts[0] : DEFAULT_IDENTITY
+	if is_undefined(traces) || len(traces) == 0 {
+		return []
+	}
+
+	byKey := {}
+	order := []
+
+	for t in traces {
+		f := t.fields
+		if is_undefined(f) {
+			continue
+		}
+
+		pairKey := cloneKey(f, identity)
+		// No chain token: every chain is "", so the key is the well alone.
+		key := pairKey + "\u0000" + f.chain
+
+		pool := byKey[key]
+		if is_undefined(pool) {
+			pool = {
+				plate: f.plate,
+				well: f.well,
+				chain: f.chain,
+				pairKey: pairKey,
+				files: []
+			}
+			byKey[key] = pool
+			order = append(order, key)
+		}
+		pool.files = append(pool.files, t.id)
+	}
+
+	out := []
+	for key in order {
+		out = append(out, byKey[key])
+	}
+	return out
+}
+
 export {
 	group: group,
 	sequences: sequences,
+	pools: pools,
 	readEnd: readEnd,
 	unmatched: unmatched,
 	attach: attach

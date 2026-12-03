@@ -9,6 +9,7 @@ emit tail reads them the same way. There is no basecalling and no read merge.
 
 Usage: read_fasta.py <files-dir> <manifest.json> <plan.json> [--fastq] [--amino-acid]
        [--combined] [--floor N]   or   read_fasta.py --headers <dir> <count> [--fastq]
+       or   read_fasta.py --multi-record <dir> <names.json> [--fastq]
 """
 
 import gzip
@@ -79,22 +80,43 @@ def translate(nucleotide):
 MIN_USABLE = 100
 
 
+def iter_fastq(handle):
+    """Each record of a FASTQ stream as (name, bases, quality). A record is four lines:
+    @name, bases, +, quality; one whose first line is not a header is skipped."""
+    while True:
+        header = handle.readline()
+        if not header:
+            return
+        bases = handle.readline().strip()
+        handle.readline()
+        quality = handle.readline().strip()
+        if header.startswith("@"):
+            yield header[1:].strip(), bases, quality
+
+
 def read_fastq_records(path):
-    """Every record's (bases, quality) from a FASTQ file, in file order. A record
-    is four lines: @header, bases, +, quality. One record per file for a per-file
-    set, many for a combined file."""
+    """Every record's (bases, quality) from a FASTQ file, in file order. One record
+    per file for a per-file set, many for a combined file."""
     if not path.exists():
         return []
-    lines = read_file_text(path).splitlines()
-    records = []
-    for i in range(0, len(lines) - 3, 4):
-        if lines[i].startswith("@"):
-            records.append((lines[i + 1].strip().upper(), lines[i + 3].strip()))
-    return records
+    with open_text(path) as handle:
+        return [(bases.upper(), quality) for _, bases, quality in iter_fastq(handle)]
 
 
 def mean_quality(qual):
     return round(sum(ord(c) - 33 for c in qual) / len(qual), 1) if qual else 0.0
+
+
+def six_frames(seq_id, bases):
+    """The FASTA records `>id|frame` of every frame long enough to hold a domain:
+    frames 0-2 on the strand as given, 3-5 on its reverse complement."""
+    reverse = bases.translate(COMPLEMENT)[::-1]
+    records = []
+    for frame in range(6):
+        protein = translate((bases if frame < 3 else reverse)[frame % 3:])
+        if len(protein) >= MIN_PROTEIN:
+            records.append(">%s|%d\n%s\n" % (seq_id, frame, protein))
+    return records
 
 
 def trim(quality, floor):
@@ -196,11 +218,7 @@ def build(plan, manifest, files, combined=False, amino_acid=False, fastq=False, 
             frames.append(">%s|0\n%s\n" % (seq_id, bases))
             continue
         nucleotides.append(">%s\n%s\n" % (seq_id, bases))
-        reverse = bases.translate(COMPLEMENT)[::-1]
-        for frame in range(6):
-            protein = translate((bases if frame < 3 else reverse)[frame % 3:])
-            if len(protein) >= MIN_PROTEIN:
-                frames.append(">%s|%d\n%s\n" % (seq_id, frame, protein))
+        frames.extend(six_frames(seq_id, bases))
     return sequences, set_aside, reads, nucleotides, frames
 
 
@@ -233,10 +251,54 @@ def extract_headers(files_dir, count, fastq=False):
     return 0
 
 
+def has_second_record(path, fastq=False):
+    """Whether a file holds more than one record. Reads only until the second record
+    header, so a long file costs no more than its first record."""
+    seen = 0
+    with open_text(path) as handle:
+        for j, line in enumerate(handle):
+            if fastq:
+                # A quality line may also start with @, so the line number decides.
+                is_header = j % 4 == 0 and line.startswith("@")
+            else:
+                is_header = line.startswith(">")
+            if is_header:
+                seen += 1
+                if seen > 1:
+                    return True
+    return False
+
+
+def check_multi_record(files_dir, names_path, fastq=False):
+    """The first staged file holding more than one record, by the name it was
+    passed under, or null. Stops at the first such file; the rest are not read.
+    The result also names every file it was given, so it can be matched to the
+    files it was made for."""
+    files = pathlib.Path(files_dir)
+    names = json.loads(pathlib.Path(names_path).read_text())
+    found = None
+    for i, name in enumerate(names):
+        path = files / ("f%05d" % i)
+        try:
+            multi = path.exists() and has_second_record(path, fastq)
+        except Exception:
+            # Run waits for this result, so an unreadable file is skipped rather
+            # than failing the check. The run reports it.
+            multi = False
+        if multi:
+            found = name
+            break
+    result = {"file": found, "checked": names}
+    pathlib.Path("record_check.json").write_text(json.dumps(result))
+    return 0
+
+
 def main(argv):
     fastq = "--fastq" in argv
     if len(argv) > 1 and argv[1] == "--headers":
         return extract_headers(argv[2], argv[3], fastq)
+    if len(argv) > 1 and argv[1] == "--multi-record":
+        return check_multi_record(argv[2], argv[3], fastq)
 
     files = pathlib.Path(argv[1])
     manifest = json.loads(pathlib.Path(argv[2]).read_text())

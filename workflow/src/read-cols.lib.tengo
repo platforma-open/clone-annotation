@@ -18,8 +18,66 @@ axisSpec := {
 	annotations: { "pl7.app/label": "Read" }
 }
 
-// `threshold` is the quality threshold the reads were trimmed at.
-settings := func(threshold) {
+// `threshold` is the quality threshold: the reads were trimmed at it, or, for a
+// many-reads set, dropped under it. A many-reads set
+// (nanopore) has one row per read too, every read before any is dropped and before
+// the cut at the V gene, with the well it came from so the charts can be split by well.
+settings := func(threshold, ...opts) {
+	manyReads := len(opts) > 0 ? opts[0] : false
+	if manyReads {
+		return {
+			axes: [{ column: "readKey", spec: axisSpec }],
+			columns: [
+				{
+					column: "plate",
+					spec: {
+						valueType: "String",
+						name: "pl7.app/vdj/qc/read/plate",
+						annotations: {
+							"pl7.app/label": "Plate",
+							"pl7.app/description": "The plate the file name places the read on."
+						}
+					}
+				},
+				{
+					column: "well",
+					spec: {
+						valueType: "String",
+						name: "pl7.app/vdj/qc/read/well",
+						annotations: {
+							"pl7.app/label": "Well",
+							"pl7.app/description": "The well the file name places the read in."
+						}
+					}
+				},
+				{
+					column: "meanQuality",
+					spec: {
+						valueType: "Double",
+						name: "pl7.app/vdj/qc/read/meanQuality",
+						annotations: {
+							"pl7.app/label": "Mean Read Quality (Phred)",
+							"pl7.app/description": "Mean quality of the read, averaged as error probabilities, as basecallers do; reads under the Quality threshold are dropped. Every read counts, also those dropped.",
+							"pl7.app/graph/thresholds": thresholds(threshold, "Quality threshold")
+						}
+					}
+				},
+				{
+					column: "usableLength",
+					spec: {
+						valueType: "Long",
+						name: "pl7.app/vdj/qc/read/usableLength",
+						annotations: {
+							"pl7.app/label": "Read Length (Bases)",
+							"pl7.app/description": "Length of the whole read. Before the consensus is built, each read is cut at the start of its V gene; this length is measured before that."
+						}
+					}
+				}
+			],
+			storageFormat: "Parquet",
+			partitionKeyLength: 0
+		}
+	}
 	return {
 		axes: [{ column: "readKey", spec: axisSpec }],
 		columns: [

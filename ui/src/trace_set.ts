@@ -34,11 +34,9 @@ export const ALL_EXTENSIONS = [
   "gz",
 ];
 
-/** A FASTA or FASTQ form. All read many-record files, so they share the combined /
- * per-file door; a trace is always one file per clone. */
-export function isMultiRecordForm(form: InputForm): boolean {
-  return form === "fastaNt" || form === "fastaAa" || form === "fastqNt";
-}
+/** A FASTA or FASTQ form that reads one record per file or a combined file. Defined in
+ * the model, which also needs it for prerun. */
+export { isMultiRecordForm } from "@platforma-open/milaboratories.clone-annotation.model";
 
 /** The form a selection looks like, from the file extensions. One set is one
  * form, so the majority wins and a trace is the default. A `.fasta` selection

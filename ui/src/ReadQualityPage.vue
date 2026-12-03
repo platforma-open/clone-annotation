@@ -2,16 +2,26 @@
 import type { PredefinedGraphOption } from "@milaboratories/graph-maker";
 import { GraphMaker } from "@milaboratories/graph-maker";
 import type { ReadsTab } from "@platforma-open/milaboratories.clone-annotation.model";
+import { isManyReadsForm } from "@platforma-open/milaboratories.clone-annotation.model";
 import { PlTabs } from "@platforma-sdk/ui-vue";
 import { computed } from "vue";
 import { useApp } from "./app";
 
 const app = useApp();
 
-const TABS = [
-  { label: "Mean Quality", value: "quality" },
-  { label: "Trimmed Length", value: "length" },
-] as const satisfies readonly { label: string; value: ReadsTab }[];
+// A nanopore read's length is the whole read (the cut at the V gene only happens for
+// the consensus), so its length tab says so.
+const tabs = computed((): { label: string; value: ReadsTab }[] =>
+  isManyReadsForm(app.model.data.form)
+    ? [
+        { label: "Mean Read Quality", value: "quality" },
+        { label: "Read Length", value: "length" },
+      ]
+    : [
+        { label: "Mean Quality", value: "quality" },
+        { label: "Trimmed Length", value: "length" },
+      ],
+);
 
 const tab = computed({
   get: () => app.model.data.readsTab ?? "quality",
@@ -55,7 +65,7 @@ const notRun = { noPframe: { title: "Run the block to see how the reads came out
     :status-text="notRun"
   >
     <template #titleLineSlot>
-      <PlTabs v-model="tab" :options="TABS" :top-line="false" />
+      <PlTabs v-model="tab" :options="tabs" :top-line="false" />
     </template>
   </GraphMaker>
 
@@ -70,7 +80,7 @@ const notRun = { noPframe: { title: "Run the block to see how the reads came out
     :status-text="notRun"
   >
     <template #titleLineSlot>
-      <PlTabs v-model="tab" :options="TABS" :top-line="false" />
+      <PlTabs v-model="tab" :options="tabs" :top-line="false" />
     </template>
   </GraphMaker>
 </template>

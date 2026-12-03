@@ -2,9 +2,12 @@ import type {
   FastaHeader,
   ImportFileHandle,
 } from "@platforma-open/milaboratories.clone-annotation.model";
-import { platforma } from "@platforma-open/milaboratories.clone-annotation.model";
+import {
+  platforma,
+  recordCheckKeyFor,
+} from "@platforma-open/milaboratories.clone-annotation.model";
 import { defineAppV3 } from "@platforma-sdk/ui-vue";
-import { computed, ref, watch } from "vue";
+import { computed, ref, watch, watchEffect } from "vue";
 import MainPage from "./MainPage.vue";
 import QcPage from "./QcPage.vue";
 import ReadQualityPage from "./ReadQualityPage.vue";
@@ -61,6 +64,15 @@ export const sdkPlugin = defineAppV3(platforma, (app) => {
     },
     { immediate: true },
   );
+
+  // Run waits for the record check (the model's args), which sees only `data`, so a
+  // finished check's key is copied in. Only a result for the files selected now is
+  // copied, and only when it changes, so clients agreeing on it never write.
+  watchEffect(() => {
+    const key = recordCheckKeyFor(app.model.data);
+    if (key === undefined || app.model.outputs.recordCheck?.key !== key) return;
+    if (app.model.data.recordChecked !== key) app.model.data.recordChecked = key;
+  });
 
   const progresses = computed(() => app.model.outputs.traceImports ?? {});
 

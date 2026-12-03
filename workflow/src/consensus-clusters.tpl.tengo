@@ -1,0 +1,71 @@
+// The consensus sets of a nanopore set's CDR3 clusters, and the reads-stage contract
+// built from them. A template of its own because the clusters' names are known only
+// once the split has run: its inputs arrive resolved, so the clusters can be listed.
+
+self := import("@platforma-sdk/workflow-tengo:tpl")
+ll := import("@platforma-sdk/workflow-tengo:ll")
+exec := import("@platforma-sdk/workflow-tengo:exec")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+maps := import("@platforma-sdk/workflow-tengo:maps")
+json := import("json")
+text := import("text")
+consensus := import(":consensus")
+tracy := import(":tracy")
+
+CLUSTER_PREFIX := "cl_"
+CLUSTER_SUFFIX := ".fastq"
+
+self.defineOutputs("nucleotide", "frames", "peaks", "report", "reportContent")
+
+self.body(func(inputs) {
+	params := json.decode(inputs.params)
+	clusters := inputs.clusters
+	ll.assert(is_map(clusters), "clusters must be a map of file name to file")
+
+	// The cluster id, the file name between prefix and suffix, becomes the CELL tag
+	// that the consensus headers carry back. Sorted, so every render builds the same
+	// jobs.
+	groups := {}
+	for fileName in maps.getKeys(clusters) {
+		if text.has_prefix(fileName, CLUSTER_PREFIX) && text.has_suffix(fileName, CLUSTER_SUFFIX) {
+			id := text.substr(fileName, len(CLUSTER_PREFIX), len(fileName) - len(CLUSTER_SUFFIX))
+			groups[id] = clusters[fileName]
+		}
+	}
+
+	manyReadsSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:many-reads")
+	contract := exec.builder().
+		software(manyReadsSw).
+		addFile("split.json", inputs.split).
+		writeFile(tracy.planName, params.plan).
+		writeFile(tracy.manifestName, params.manifest).
+		arg("contract").
+		arg("consensus.fastq").
+		arg(tracy.planName).
+		arg(tracy.manifestName).
+		arg("split.json").
+		arg("--min-share").arg(string(params.minShare)).
+		arg("--min-side-reads").arg(string(params.minSideReads)).
+		arg("--min-side-share").arg(string(params.minSideShare)).
+		saveFile(tracy.reportName).
+		saveFile(tracy.peaksName).
+		saveFile(tracy.framesName).
+		saveFile(tracy.nucleotideName).
+		saveFileContent(tracy.reportName).
+		printErrStreamToStdout().
+		inMediumQueue()
+	// No cluster big enough to assemble: no consensus file, and every pool gets
+	// "No consensus".
+	if len(groups) > 0 {
+		contract.addFile("consensus.fastq", consensus.build(groups, params.form))
+	}
+	run := contract.run()
+
+	return {
+		nucleotide: run.getFile(tracy.nucleotideName),
+		frames: run.getFile(tracy.framesName),
+		peaks: run.getFile(tracy.peaksName),
+		report: run.getFile(tracy.reportName),
+		reportContent: run.getFileContent(tracy.reportName)
+	}
+})

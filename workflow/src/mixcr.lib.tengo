@@ -1,0 +1,51 @@
+exec := import("@platforma-sdk/workflow-tengo:exec")
+
+// MiXCR's align as the block runs it, so every align keeps the same core arguments.
+// `opts`: software (the MiXCR package entry), preset, species, boundary (the right
+// alignment boundary), input ({ name, file }), output, and optionally resources and
+// extra arguments.
+align := func(opts) {
+	builder := exec.builder().
+		software(opts.software).
+		env("MI_USE_SYSTEM_CA", "true").
+		secret("MI_LICENSE", "MI_LICENSE")
+	if !is_undefined(opts.resources) {
+		builder.resources(opts.resources)
+	}
+	builder.
+		addFile(opts.input.name, opts.input.file).
+		arg("align").
+		arg("-p").arg(opts.preset).
+		arg("--species").arg(opts.species).
+		arg("--rna").
+		arg("--floating-left-alignment-boundary").
+		// The right boundary takes a required value; passing the flag bare makes it
+		// swallow the next argument. `J` for the main align (read cut to the domain),
+		// `C` for the constant align and the nanopore reads (full read ending in the
+		// constant region).
+		arg("--floating-right-alignment-boundary").arg(opts.boundary).
+		// Required by the generic presets: their bundle fails validation at align time
+		// without an assembling feature, even though this block runs no assemble step.
+		// CDR3 is the standard choice.
+		arg("--assemble-clonotypes-by").arg("CDR3")
+	for a in is_undefined(opts.extra) ? [] : opts.extra {
+		builder.arg(a)
+	}
+	// Alignments without CDR3 are kept. A sequence built from one read covers one end
+	// of the domain and may stop short of CDR3: dropping those would lose a fifth of a
+	// real plate from the germline half without saying so. A nanopore read without a
+	// CDR3 is rescued into a CDR3 cluster by the split.
+	return builder.
+		arg("--keep-non-CDR3-alignments").
+		arg("--threads").argExpr("{system.cpu}").
+		arg(opts.input.name).
+		arg(opts.output).
+		saveFile(opts.output).
+		printErrStreamToStdout().
+		inMediumQueue().
+		run()
+}
+
+export {
+	align: align
+}

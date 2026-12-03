@@ -2,7 +2,7 @@
 import type { PredefinedGraphOption } from "@milaboratories/graph-maker";
 import { GraphMaker } from "@milaboratories/graph-maker";
 import type { QcTab } from "@platforma-open/milaboratories.clone-annotation.model";
-import { DEFAULT_QUALITY_THRESHOLD } from "@platforma-open/milaboratories.clone-annotation.model";
+import { defaultQualityThreshold } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   PlBlockPage,
   PlBtnGhost,
@@ -62,7 +62,8 @@ const tab = computed({
 
 const total = computed(() => app.model.outputs.annotation?.total);
 
-const threshold = computed(() => app.model.data.qualityThreshold ?? DEFAULT_QUALITY_THRESHOLD);
+const defaultThreshold = computed(() => defaultQualityThreshold(app.model.data.form));
+const threshold = computed(() => app.model.data.qualityThreshold ?? defaultThreshold.value);
 
 const statsOpen = ref(false);
 const reasonsOpen = ref(false);
@@ -85,9 +86,9 @@ const sides = computed(() => app.model.outputs.annotation?.sides ?? ["heavy", "l
 const stats = computed(() => {
   const t = total.value;
   const floor =
-    threshold.value === DEFAULT_QUALITY_THRESHOLD
+    threshold.value === defaultThreshold.value
       ? `Q${threshold.value} (default)`
-      : `Q${threshold.value} (default Q${DEFAULT_QUALITY_THRESHOLD})`;
+      : `Q${threshold.value} (default Q${defaultThreshold.value})`;
   if (t === undefined) return [{ label: "Quality floor", value: floor }];
   const rows = [
     { label: "Plates", value: String(t.plates) },

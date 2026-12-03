@@ -46,7 +46,12 @@ export type Clone = {
   /** Values the sheet carried for this well, under the names it used. Absent until a sheet reaches it. */
   properties?: Record<string, string>;
 };
-import type { BlockParams, Property } from "@platforma-open/milaboratories.clone-annotation.kind";
+import type {
+  BlockParams,
+  FileShape,
+  InputForm,
+  Property,
+} from "@platforma-open/milaboratories.clone-annotation.kind";
 import { kind } from "@platforma-open/milaboratories.clone-annotation.kind";
 
 export const DEFAULT_NAME = "My Dataset";
@@ -56,6 +61,17 @@ export const DEFAULT_NAME = "My Dataset";
  * scientist who would not know what to put here never has to put anything.
  */
 export const DEFAULT_QUALITY_THRESHOLD = 20;
+
+/**
+ * A nanopore read is dropped when its mean quality is under Q10, the cut-off
+ * basecallers apply to "pass" reads, about one wrong base in ten.
+ */
+export const MANY_READS_QUALITY_THRESHOLD = 10;
+
+/** The quality threshold a form starts with. */
+export function defaultQualityThreshold(form: InputForm | undefined): number {
+  return isManyReadsForm(form) ? MANY_READS_QUALITY_THRESHOLD : DEFAULT_QUALITY_THRESHOLD;
+}
 
 export const NUMBERING_SCHEME_OPTIONS = [
   { label: "IMGT", value: "imgt" },
@@ -74,12 +90,65 @@ export const INPUT_FORM_OPTIONS = [
   { label: "FASTA, nucleotide", value: "fastaNt" },
   { label: "FASTA, amino acid", value: "fastaAa" },
   { label: "FASTQ, nucleotide", value: "fastqNt" },
+  { label: "FASTQ, nanopore", value: "fastqOnt" },
 ] as const;
 
 export const FILE_SHAPE_OPTIONS = [
   { label: "One sequence per file", value: "perFile" },
   { label: "Multi sequence file", value: "combined" },
+  { label: "Many reads per clone", value: "manyReads" },
 ] as const;
+
+/** How many files the prerun check reads for "One sequence per file" sets. */
+export const RECORD_CHECK_SAMPLE_SIZE = 10;
+
+/** Forms whose files hold many reads of one clone, built into consensus sequences. */
+export function isManyReadsForm(form: InputForm | undefined): boolean {
+  return form === "fastqOnt";
+}
+
+/** Forms that read one record per file or many records in one combined file. */
+export function isMultiRecordForm(form: InputForm | undefined): boolean {
+  return form === "fastaNt" || form === "fastaAa" || form === "fastqNt";
+}
+
+/** The file formats a form can be read in. A trace is one file per clone; a nanopore
+ * form is many reads of one clone per file. */
+export function fileShapesFor(form: InputForm | undefined): FileShape[] {
+  if (isManyReadsForm(form)) return ["manyReads"];
+  if (isMultiRecordForm(form)) return ["perFile", "combined"];
+  return ["perFile"];
+}
+
+type RecordCheckData = Pick<BlockData, "form" | "fileShape" | "traceFiles" | "recordChecked">;
+
+/** The files the prerun check reads: the first few by path, of a "One sequence per
+ * file" FASTA or FASTQ set. Empty for every other set. */
+export function recordCheckSample(data: RecordCheckData): ImportFileHandle[] {
+  if (!isMultiRecordForm(data.form) || data.fileShape !== "perFile") return [];
+  // Compared by code unit, not localeCompare: the model runs in QuickJS and the UI in
+  // V8, which order "A1_H" and "A10_H" differently, and both must pick the same files.
+  return [...(data.traceFiles ?? [])]
+    .map((handle) => ({ handle, path: getFilePathFromHandle(handle) }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .slice(0, RECORD_CHECK_SAMPLE_SIZE)
+    .map((f) => f.handle);
+}
+
+/** The key of the record check the selected files need: the files it reads, in order.
+ * A check's result counts only for the files it names. Undefined when the selected
+ * files need no check. */
+export function recordCheckKeyFor(data: RecordCheckData): string | undefined {
+  const files = recordCheckSample(data);
+  return files.length > 0 ? JSON.stringify(files) : undefined;
+}
+
+/** Whether Run waits for the record check: the selected files need one and no result
+ * for them has reached `data` yet. */
+export function recordCheckPending(data: RecordCheckData): boolean {
+  const key = recordCheckKeyFor(data);
+  return key !== undefined && data.recordChecked !== key;
+}
 
 export const SPECIES_OPTIONS = [
   { label: "Alpaca (Vicugna pacos)", value: "alpaca" },
@@ -102,23 +171,36 @@ export const SPECIES_OPTIONS = [
 export type TraceRead = {
   /** The path the pattern matched against, which is what the files table shows. */
   path: string;
-  /** Bases called, before the quality floor. */
-  length: number;
-  /** The stretch Mott trimming keeps at the floor. What carries on downstream. */
-  usableLength: number;
+  /** Bases called, before the quality floor. Absent for a many-reads file. */
+  length?: number;
+  /** The stretch Mott trimming keeps at the floor. What carries on downstream. Absent
+   * for a many-reads file. */
+  usableLength?: number;
   /** Mean Phred over that stretch. Absent where the form carried no quality. */
   meanQuality?: number;
   kept: boolean;
   /** Bases Mott trimming cut from the start and the end. Absent for a form that
    * carries no quality, which is not trimmed. */
   trimmed?: [number, number];
+  /** Many-reads forms (nanopore): the file's reads, those that went into a
+   * consensus, every other read counted by why it was dropped, and the chain loci
+   * its reads align to. */
+  reads?: number;
+  counted?: number;
+  dropped?: Record<string, number>;
+  chains?: string[];
+  /** Many-reads forms: the median length of the file's reads. Its mean quality is
+   * `meanQuality`, over all reads. */
+  medianLength?: number;
+  /** Many-reads forms: the mean quality of the reads that went into a consensus. */
+  usedMeanQuality?: number;
 };
 
 /** A trace that produced nothing usable, and why. */
 export type SetAsideTrace = { path: string; reason: string };
 
 /** Where a sequence's bases came from. `none` means no read survived. */
-export type SequenceSource = "merged" | "forward" | "reverse" | "none";
+export type SequenceSource = "merged" | "forward" | "reverse" | "consensus" | "none";
 
 /** One plate, well and chain, as one sequence. */
 export type Sequence = {
@@ -156,6 +238,8 @@ export type Annotation = {
   well: string;
   /** The chain the file name asserted. */
   declaredChain: string;
+  /** A many-reads set: the side ("heavy" or "light") the file name gives. */
+  namedSide?: string;
   /** Which of the six reading frames turned out to be the variable domain. */
   frame?: number;
   /** What holds this pair's two chains together. */
@@ -194,6 +278,44 @@ export type Annotation = {
   productive?: "yes" | "no" | "";
   /** CDR3 positions with a second peak in every read covering it. Absent where nothing was assessed. */
   mixedPositions?: number;
+  /** Keeps a well's heavy and light sequences apart when the file names give no chain. */
+  sideTag?: string;
+  /** A many-reads side: why the calling stage made no call; empty when it called. */
+  callReasons?: string[];
+  /** A many-reads side: MiXCR's frame verdict; empty where it could not judge. */
+  frameshift?: "yes" | "no" | "";
+  /** A many-reads side: every consensus entry, after the merge, for the side panel. */
+  consensusList?: ConsensusEntry[];
+};
+
+/**
+ * One consensus entry of a many-reads well: consensuses with the same V gene, J gene
+ * and CDR3 nucleotides, merged. `Main` is the one the sequence row shows.
+ */
+export type ConsensusEntry = {
+  type: "Main" | "Other";
+  /** The locus of the consensus the entry shows, for example IGK. */
+  chain: string;
+  side: "heavy" | "light" | "";
+  vGene: string;
+  jGene: string;
+  cdr3Aa: string;
+  reads: number;
+  /** The entry's reads out of its side's counted reads. */
+  share: number | null;
+  productive: "yes" | "no";
+  frameshift: "yes" | "no" | "";
+  regionStatus: string;
+  /** Consensuses merged into the entry. */
+  consensuses: number;
+  /** Other wells whose call is this entry. */
+  alsoCalledIn: string[];
+  /** Other wells that list this entry without calling it. */
+  alsoPresentIn: string[];
+  /** A consensus of the other chain in a chain-named file, not the well's other file's main one. */
+  otherChain?: boolean;
+  /** The main consensus of the well's other file, leaking into this chain-named file. */
+  partnerChain?: boolean;
 };
 
 export type WellVerdict = "Passed" | "Warning" | "Failed";
@@ -306,8 +428,13 @@ export type BlockData = BlockParams & {
   name: string;
   /** Every trace the scientist selected, before the name pattern is applied. */
   traceFiles: ImportFileHandle[];
-  /** Whether the set is many one-record files or one file of many records. */
-  fileShape?: "perFile" | "combined";
+  /** Whether the set is many one-record files, one file of many records, or many reads
+   * of one clone per file. */
+  fileShape?: FileShape;
+  /** The key of the last record check that finished for the selected files. Copied
+   * from the check's output by the UI (`app.ts`): args sees only `data`, and Run
+   * waits for it. */
+  recordChecked?: string;
   /** Records of the combined file(s), read once by the backend. The clone key is
    * matched from each header, so the UI never reads the files itself. */
   fastaHeaders?: FastaHeader[];
@@ -359,6 +486,8 @@ const READ_QUALITY = "pl7.app/vdj/qc/read/meanQuality";
 const PLATE_MAP_VERDICT = "pl7.app/vdj/plateMap/verdict";
 const READ_LENGTH = "pl7.app/vdj/qc/read/usableLength";
 const READ_PLATE = "pl7.app/vdj/qc/read/plate";
+// Only a many-reads set (nanopore) has it: its charts can be split by well.
+const READ_WELL = "pl7.app/vdj/qc/read/well";
 
 function readColumn(acc: TreeNodeAccessor | undefined, name: string) {
   return acc?.getPColumns()?.find((c) => c.spec.name === name);
@@ -536,6 +665,29 @@ const dataModel = new DataModelBuilder({ kind })
     ...prev,
     form: prev.form ?? "trace",
   }))
+  // v3 -> v4: the plate map keeps every well of the plate
+  // when the value shown is missing for some wells (a well with no file, or no chain on
+  // that side), as the verdict always does; without it the heatmap draws only the wells
+  // that have a value. The read-length chart's default title became neutral, since a
+  // nanopore read's length is the whole read; a title the user changed is kept.
+  .migrate<BlockData>("v4", (prev) => ({
+    ...prev,
+    plateMapGraph: {
+      ...prev.plateMapGraph,
+      layersSettings: {
+        ...prev.plateMapGraph.layersSettings,
+        heatmap: {
+          ...prev.plateMapGraph.layersSettings?.heatmap,
+          showEmptyRows: prev.plateMapGraph.layersSettings?.heatmap?.showEmptyRows ?? true,
+          showEmptyColumns: prev.plateMapGraph.layersSettings?.heatmap?.showEmptyColumns ?? true,
+        },
+      },
+    },
+    readLengthGraph:
+      prev.readLengthGraph?.title === "Trimmed Length per Read"
+        ? { ...prev.readLengthGraph, title: "Length per Read" }
+        : prev.readLengthGraph,
+  }))
   .init(({ params }) => ({
     name: DEFAULT_NAME,
     traceFiles: [],
@@ -545,7 +697,9 @@ const dataModel = new DataModelBuilder({ kind })
     cloneTableState: createPlDataTableStateV2(),
     plateTableState: createPlDataTableStateV2(),
     readQualityGraph: histogram("Mean Quality per Read"),
-    readLengthGraph: histogram("Trimmed Length per Read"),
+    // Neutral, so it fits every input type: the axis says which length (trimmed for a
+    // Sanger trace, the whole read for nanopore).
+    readLengthGraph: histogram("Length per Read"),
     plateMapGraph: {
       // Empty, not hidden: the tab already names the map. Hiding graph-maker's title row
       // instead moves its chart loader up while the overlay loader stays put, so the two
@@ -554,8 +708,16 @@ const dataModel = new DataModelBuilder({ kind })
       template: "heatmap",
       currentTab: null,
       // A well shows its own value: the heatmap's default z-scores each row and
-      // draws a missing value as 0, which reads as a measurement.
-      layersSettings: { heatmap: { NAValueAs: null, normalizationDirection: null } },
+      // draws a missing value as 0, which reads as a measurement. Empty rows and
+      // columns stay, so a value missing in some wells does not shrink the plate.
+      layersSettings: {
+        heatmap: {
+          NAValueAs: null,
+          normalizationDirection: null,
+          showEmptyRows: true,
+          showEmptyColumns: true,
+        },
+      },
       // Row letters and column numbers explain themselves. In "auto" mode the heatmap
       // keeps 72px above the plot for a title even when it has none to show.
       axesSettings: {
@@ -607,9 +769,15 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // Only the combined shape needs its files in prerun (to read headers). The
     // per-file shape keeps its many files in the main run.
     traceFiles: (data.fileShape ?? "perFile") === "combined" ? (data.traceFiles ?? []) : [],
+    // A few files of a "One sequence per file" set, checked for a second record
+    // before Run. Only these upload ahead of the run.
+    recordCheckFiles: recordCheckSample(data),
   }))
 
   .args((data) => {
+    // Run waits for the record check, whose files may still be uploading on a slow
+    // connection. Throwing keeps Run off.
+    if (recordCheckPending(data)) throw new Error("Checking the input files");
     const pattern = parsePattern(data.namePattern);
     const traces = tracesWithFields(data, pattern);
     const identity = identityFields(pattern);
@@ -719,6 +887,44 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       ?.getDataAsJsonOrUndefined<string[][]>(),
   )
 
+  // Drives the upload of the files the record check reads in prerun. On a remote
+  // backend the check waits until they reach the server. A file that can't be
+  // uploaded (moved, deleted or changed after it was picked) fails this output; the
+  // page shows that error (`MainPage.vue`).
+  .output(
+    "recordCheckImports",
+    (ctx) =>
+      Object.fromEntries(
+        ctx.prerun
+          ?.resolve({
+            field: "recordCheckImports",
+            assertFieldType: "Input",
+            allowPermanentAbsence: true,
+          })
+          ?.mapFields((handle, acc) => [handle as ImportFileHandle, acc.getImportProgress()], {
+            skipUnresolved: true,
+          }) ?? [],
+      ),
+    { isActive: true },
+  )
+
+  /** The record check of a "One sequence per file" set: the key of the files it read
+   * and the name of the first one holding more than one record, if any. Undefined
+   * while the first check runs; during a later one, the earlier result. */
+  .output("recordCheck", (ctx) => {
+    const result = ctx.prerun
+      ?.resolve({ field: "recordCheck", allowPermanentAbsence: true })
+      ?.getDataAsJsonOrUndefined<{ file: string | null; checked: string[] }>();
+    if (result === undefined) return undefined;
+    return {
+      // Same key as recordCheckKeyFor: the checked files, in order.
+      key: JSON.stringify(result.checked),
+      file: result.file
+        ? basename(getFilePathFromHandle(result.file as ImportFileHandle))
+        : undefined,
+    };
+  })
+
   .output("isRunning", (ctx) => ctx.outputs?.getIsReadyOrError() === false)
 
   /** One row per clone, produced by the run. Undefined until the block has run. */
@@ -822,7 +1028,8 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     const acc = ctx.outputs?.resolve({ field: "readsTable", allowPermanentAbsence: true });
     const col = readColumn(acc, READ_QUALITY);
     const plate = readColumn(acc, READ_PLATE);
-    return col && plate ? ctx.createPFrame([col, plate]) : undefined;
+    const well = readColumn(acc, READ_WELL);
+    return col && plate ? ctx.createPFrame(well ? [col, plate, well] : [col, plate]) : undefined;
   })
 
   .output("readQualitySpec", (ctx): PColumnIdAndSpec | undefined => {
@@ -835,7 +1042,8 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     const acc = ctx.outputs?.resolve({ field: "readsTable", allowPermanentAbsence: true });
     const col = readColumn(acc, READ_LENGTH);
     const plate = readColumn(acc, READ_PLATE);
-    return col && plate ? ctx.createPFrame([col, plate]) : undefined;
+    const well = readColumn(acc, READ_WELL);
+    return col && plate ? ctx.createPFrame(well ? [col, plate, well] : [col, plate]) : undefined;
   })
 
   .output("readLengthSpec", (ctx): PColumnIdAndSpec | undefined => {
@@ -916,7 +1124,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // forms are letters only. An absent form reads as trace, the same fallback the
     // workflow uses, so the page does not vanish while the block runs as a trace set.
     const form = ctx.data.form ?? "trace";
-    if (form === "trace" || form === "fastqNt") {
+    if (form === "trace" || form === "fastqNt" || form === "fastqOnt") {
       sections.push({ type: "link", href: "/read-quality", label: "Read Quality" });
     }
     sections.push({ type: "link", href: "/results", label: "Results" });

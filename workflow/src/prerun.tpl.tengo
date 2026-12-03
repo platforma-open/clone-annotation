@@ -48,6 +48,32 @@ wf.body(func(args) {
 		outputs.fastaFileHeaders = result.getFileContent("headers.json")
 	}
 
+	// A "One sequence per file" FASTA or FASTQ set: the model passes its first few
+	// files, which are read until a second record shows. The first file holding one
+	// is named before Run; the rest of the set uploads with the run as usual.
+	if !is_undefined(args.recordCheckFiles) && len(args.recordCheckFiles) > 0 {
+		readerSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:read-fasta")
+		check := exec.builder().
+			software(readerSw).
+			mkDir("check").
+			writeFile("names.json", args.recordCheckFiles).
+			arg("--multi-record").
+			arg("check").
+			arg("names.json")
+		if args.form == "fastqNt" {
+			check.arg("--fastq")
+		}
+		checkImports := {}
+		for i, handle in args.recordCheckFiles {
+			imp := file.importFile(handle)
+			checkImports[handle] = imp.handle
+			check.addFile("check/" + fmt.sprintf("f%05d", i), imp.file)
+		}
+		outputs.recordCheckImports = checkImports
+		checked := check.saveFileContent("record_check.json").inMediumQueue().run()
+		outputs.recordCheck = checked.getFileContent("record_check.json")
+	}
+
 	return {
 		outputs: outputs,
 		exports: {}

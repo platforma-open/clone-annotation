@@ -19,11 +19,16 @@ export type NumberingScheme = "imgt" | "kabat" | "chothia";
 /** Which well verdicts reach the exported variants. */
 export type ExportWells = "passed" | "passedAndWarning" | "all";
 
-/** The input form a set is read as. Declared by the scientist, never sniffed from the files. */
-export type InputForm = "trace" | "fastaNt" | "fastaAa" | "fastqNt";
+/**
+ * The input form a set is read as. Declared by the scientist, never sniffed from the files.
+ */
+export type InputForm = "trace" | "fastaNt" | "fastaAa" | "fastqNt" | "fastqOnt";
 
-/** One record per file, or many records in one file matched on their headers. */
-export type FileShape = "perFile" | "combined";
+/**
+ * One record per file, many records in one file matched on their headers, or many
+ * reads of one clone per file (the long-read forms).
+ */
+export type FileShape = "perFile" | "combined" | "manyReads";
 
 /**
  * Species MiXCR can align against out of its bundled reference library. Spelled
@@ -81,8 +86,8 @@ export type BlockParams = {
 
 const NUMBERING_SCHEMES: NumberingScheme[] = ["imgt", "kabat", "chothia"];
 const EXPORT_WELLS: ExportWells[] = ["passed", "passedAndWarning", "all"];
-const INPUT_FORMS: InputForm[] = ["trace", "fastaNt", "fastaAa", "fastqNt"];
-const FILE_SHAPES: FileShape[] = ["perFile", "combined"];
+const INPUT_FORMS: InputForm[] = ["trace", "fastaNt", "fastaAa", "fastqNt", "fastqOnt"];
+const FILE_SHAPES: FileShape[] = ["perFile", "combined", "manyReads"];
 const SPECIES: Species[] = [
   "alpaca",
   "salmon",
