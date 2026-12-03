@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import {
   DEFAULT_NAME,
-  DEFAULT_QUALITY_THRESHOLD,
+  defaultQualityThreshold,
   EXPORT_WELLS_OPTIONS,
+  isManyReadsForm,
   NUMBERING_SCHEME_OPTIONS,
   recordCheckKeyFor,
   recordCheckPending,
@@ -143,12 +144,19 @@ const uploadError = computed(() => {
       label="Quality threshold"
       :min-value="0"
       :max-value="60"
-      :placeholder="String(DEFAULT_QUALITY_THRESHOLD)"
+      :placeholder="String(defaultQualityThreshold(app.model.data.form))"
     >
       <template #tooltip>
-        The error rate allowed in the part of each read that is kept. At 20, the default, that is
-        about 1 error in 100 bases. The block cuts off the read ends and keeps the stretch that
-        stays within this rate. Raise it for fewer errors, or lower it to keep longer reads.
+        <template v-if="isManyReadsForm(app.model.data.form)">
+          Reads whose mean quality is below this are dropped before they are grouped. At 10, the
+          default cut-off, it allows about 1 error in 10 bases. Raise it to keep only better reads,
+          or set 0 to keep every read.
+        </template>
+        <template v-else>
+          The error rate allowed in the part of each read that is kept. At 20, the default, that is
+          about 1 error in 100 bases. The block cuts off the read ends and keeps the stretch that
+          stays within this rate. Raise it for fewer errors, or lower it to keep longer reads.
+        </template>
       </template>
     </PlNumberField>
 

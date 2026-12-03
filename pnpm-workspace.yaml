@@ -14,7 +14,7 @@ catalog:
   "@platforma-sdk/workflow-tengo": 6.20.0
   "@platforma-sdk/test": 1.87.1
   "@platforma-sdk/block-kind": 1.1.0
-  "@platforma-sdk/block-tools": 2.17.4
+  "@platforma-sdk/block-tools": 2.20.5
   "@platforma-sdk/tengo-builder": 4.1.17
   "@platforma-sdk/package-builder": 3.16.2
   "@milaboratories/ts-builder": 1.7.3
@@ -24,10 +24,10 @@ catalog:
   "@changesets/cli": ~2.29.8
   vitest: ~4.0.18
   typescript: ~5.9.3
-  "@platforma-open/milaboratories.runenv-python-3": 1.8.2
+  "@platforma-open/milaboratories.runenv-python-3": 1.16.3
   "@platforma-open/milaboratories.software-tracy": 0.1.0
   "@platforma-open/milaboratories.software-anarci": 1.0.1
-  "@platforma-open/milaboratories.software-mixcr": 4.7.0-406-develop
+  "@platforma-open/milaboratories.software-mixcr": 4.7.0-420-develop
   "@platforma-open/milaboratories.software-mitool": 2.3.1-174-main
   vue: 3.5.44
   "@milaboratories/helpers": 1.14.6

@@ -62,6 +62,17 @@ export const DEFAULT_NAME = "My Dataset";
  */
 export const DEFAULT_QUALITY_THRESHOLD = 20;
 
+/**
+ * A nanopore read is dropped when its mean quality is under Q10, the cut-off
+ * basecallers apply to "pass" reads, about one wrong base in ten.
+ */
+export const MANY_READS_QUALITY_THRESHOLD = 10;
+
+/** The quality threshold a form starts with. */
+export function defaultQualityThreshold(form: InputForm | undefined): number {
+  return isManyReadsForm(form) ? MANY_READS_QUALITY_THRESHOLD : DEFAULT_QUALITY_THRESHOLD;
+}
+
 export const NUMBERING_SCHEME_OPTIONS = [
   { label: "IMGT", value: "imgt" },
   { label: "Kabat", value: "kabat" },
@@ -160,23 +171,36 @@ export const SPECIES_OPTIONS = [
 export type TraceRead = {
   /** The path the pattern matched against, which is what the files table shows. */
   path: string;
-  /** Bases called, before the quality floor. */
-  length: number;
-  /** The stretch Mott trimming keeps at the floor. What carries on downstream. */
-  usableLength: number;
+  /** Bases called, before the quality floor. Absent for a many-reads file. */
+  length?: number;
+  /** The stretch Mott trimming keeps at the floor. What carries on downstream. Absent
+   * for a many-reads file. */
+  usableLength?: number;
   /** Mean Phred over that stretch. Absent where the form carried no quality. */
   meanQuality?: number;
   kept: boolean;
   /** Bases Mott trimming cut from the start and the end. Absent for a form that
    * carries no quality, which is not trimmed. */
   trimmed?: [number, number];
+  /** Many-reads forms (nanopore): the file's reads, those that went into a
+   * consensus, every other read counted by why it was dropped, and the chain loci
+   * its reads align to. */
+  reads?: number;
+  counted?: number;
+  dropped?: Record<string, number>;
+  chains?: string[];
+  /** Many-reads forms: the median length of the file's reads. Its mean quality is
+   * `meanQuality`, over all reads. */
+  medianLength?: number;
+  /** Many-reads forms: the mean quality of the reads that went into a consensus. */
+  usedMeanQuality?: number;
 };
 
 /** A trace that produced nothing usable, and why. */
 export type SetAsideTrace = { path: string; reason: string };
 
 /** Where a sequence's bases came from. `none` means no read survived. */
-export type SequenceSource = "merged" | "forward" | "reverse" | "none";
+export type SequenceSource = "merged" | "forward" | "reverse" | "consensus" | "none";
 
 /** One plate, well and chain, as one sequence. */
 export type Sequence = {
@@ -214,6 +238,8 @@ export type Annotation = {
   well: string;
   /** The chain the file name asserted. */
   declaredChain: string;
+  /** A many-reads set: the side ("heavy" or "light") the file name gives. */
+  namedSide?: string;
   /** Which of the six reading frames turned out to be the variable domain. */
   frame?: number;
   /** What holds this pair's two chains together. */
@@ -252,6 +278,44 @@ export type Annotation = {
   productive?: "yes" | "no" | "";
   /** CDR3 positions with a second peak in every read covering it. Absent where nothing was assessed. */
   mixedPositions?: number;
+  /** Keeps a well's heavy and light sequences apart when the file names give no chain. */
+  sideTag?: string;
+  /** A many-reads side: why the calling stage made no call; empty when it called. */
+  callReasons?: string[];
+  /** A many-reads side: MiXCR's frame verdict; empty where it could not judge. */
+  frameshift?: "yes" | "no" | "";
+  /** A many-reads side: every consensus entry, after the merge, for the side panel. */
+  consensusList?: ConsensusEntry[];
+};
+
+/**
+ * One consensus entry of a many-reads well: consensuses with the same V gene, J gene
+ * and CDR3 nucleotides, merged. `Main` is the one the sequence row shows.
+ */
+export type ConsensusEntry = {
+  type: "Main" | "Other";
+  /** The locus of the consensus the entry shows, for example IGK. */
+  chain: string;
+  side: "heavy" | "light" | "";
+  vGene: string;
+  jGene: string;
+  cdr3Aa: string;
+  reads: number;
+  /** The entry's reads out of its side's counted reads. */
+  share: number | null;
+  productive: "yes" | "no";
+  frameshift: "yes" | "no" | "";
+  regionStatus: string;
+  /** Consensuses merged into the entry. */
+  consensuses: number;
+  /** Other wells whose call is this entry. */
+  alsoCalledIn: string[];
+  /** Other wells that list this entry without calling it. */
+  alsoPresentIn: string[];
+  /** A consensus of the other chain in a chain-named file, not the well's other file's main one. */
+  otherChain?: boolean;
+  /** The main consensus of the well's other file, leaking into this chain-named file. */
+  partnerChain?: boolean;
 };
 
 export type WellVerdict = "Passed" | "Warning" | "Failed";
@@ -422,6 +486,8 @@ const READ_QUALITY = "pl7.app/vdj/qc/read/meanQuality";
 const PLATE_MAP_VERDICT = "pl7.app/vdj/plateMap/verdict";
 const READ_LENGTH = "pl7.app/vdj/qc/read/usableLength";
 const READ_PLATE = "pl7.app/vdj/qc/read/plate";
+// Only a many-reads set (nanopore) has it: its charts can be split by well.
+const READ_WELL = "pl7.app/vdj/qc/read/well";
 
 function readColumn(acc: TreeNodeAccessor | undefined, name: string) {
   return acc?.getPColumns()?.find((c) => c.spec.name === name);
@@ -599,6 +665,29 @@ const dataModel = new DataModelBuilder({ kind })
     ...prev,
     form: prev.form ?? "trace",
   }))
+  // v3 -> v4: the plate map keeps every well of the plate
+  // when the value shown is missing for some wells (a well with no file, or no chain on
+  // that side), as the verdict always does; without it the heatmap draws only the wells
+  // that have a value. The read-length chart's default title became neutral, since a
+  // nanopore read's length is the whole read; a title the user changed is kept.
+  .migrate<BlockData>("v4", (prev) => ({
+    ...prev,
+    plateMapGraph: {
+      ...prev.plateMapGraph,
+      layersSettings: {
+        ...prev.plateMapGraph.layersSettings,
+        heatmap: {
+          ...prev.plateMapGraph.layersSettings?.heatmap,
+          showEmptyRows: prev.plateMapGraph.layersSettings?.heatmap?.showEmptyRows ?? true,
+          showEmptyColumns: prev.plateMapGraph.layersSettings?.heatmap?.showEmptyColumns ?? true,
+        },
+      },
+    },
+    readLengthGraph:
+      prev.readLengthGraph?.title === "Trimmed Length per Read"
+        ? { ...prev.readLengthGraph, title: "Length per Read" }
+        : prev.readLengthGraph,
+  }))
   .init(({ params }) => ({
     name: DEFAULT_NAME,
     traceFiles: [],
@@ -608,7 +697,9 @@ const dataModel = new DataModelBuilder({ kind })
     cloneTableState: createPlDataTableStateV2(),
     plateTableState: createPlDataTableStateV2(),
     readQualityGraph: histogram("Mean Quality per Read"),
-    readLengthGraph: histogram("Trimmed Length per Read"),
+    // Neutral, so it fits every input type: the axis says which length (trimmed for a
+    // Sanger trace, the whole read for nanopore).
+    readLengthGraph: histogram("Length per Read"),
     plateMapGraph: {
       // Empty, not hidden: the tab already names the map. Hiding graph-maker's title row
       // instead moves its chart loader up while the overlay loader stays put, so the two
@@ -617,8 +708,16 @@ const dataModel = new DataModelBuilder({ kind })
       template: "heatmap",
       currentTab: null,
       // A well shows its own value: the heatmap's default z-scores each row and
-      // draws a missing value as 0, which reads as a measurement.
-      layersSettings: { heatmap: { NAValueAs: null, normalizationDirection: null } },
+      // draws a missing value as 0, which reads as a measurement. Empty rows and
+      // columns stay, so a value missing in some wells does not shrink the plate.
+      layersSettings: {
+        heatmap: {
+          NAValueAs: null,
+          normalizationDirection: null,
+          showEmptyRows: true,
+          showEmptyColumns: true,
+        },
+      },
       // Row letters and column numbers explain themselves. In "auto" mode the heatmap
       // keeps 72px above the plot for a title even when it has none to show.
       axesSettings: {
@@ -929,7 +1028,8 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     const acc = ctx.outputs?.resolve({ field: "readsTable", allowPermanentAbsence: true });
     const col = readColumn(acc, READ_QUALITY);
     const plate = readColumn(acc, READ_PLATE);
-    return col && plate ? ctx.createPFrame([col, plate]) : undefined;
+    const well = readColumn(acc, READ_WELL);
+    return col && plate ? ctx.createPFrame(well ? [col, plate, well] : [col, plate]) : undefined;
   })
 
   .output("readQualitySpec", (ctx): PColumnIdAndSpec | undefined => {
@@ -942,7 +1042,8 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     const acc = ctx.outputs?.resolve({ field: "readsTable", allowPermanentAbsence: true });
     const col = readColumn(acc, READ_LENGTH);
     const plate = readColumn(acc, READ_PLATE);
-    return col && plate ? ctx.createPFrame([col, plate]) : undefined;
+    const well = readColumn(acc, READ_WELL);
+    return col && plate ? ctx.createPFrame(well ? [col, plate, well] : [col, plate]) : undefined;
   })
 
   .output("readLengthSpec", (ctx): PColumnIdAndSpec | undefined => {

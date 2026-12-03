@@ -7,9 +7,12 @@ import type { SelectedFile } from "./trace_set";
 
 // A combined file matches on record headers, so the counts read "header(s)"; a
 // per-file set reads "file(s)".
-const props = withDefaults(defineProps<{ items: SelectedFile[]; unit?: string }>(), {
-  unit: "file",
-});
+// `pooled`: a many-reads set (nanopore), whose files of one well are pooled rather
+// than clashing.
+const props = withDefaults(
+  defineProps<{ items: SelectedFile[]; unit?: string; pooled?: boolean }>(),
+  { unit: "file", pooled: false },
+);
 const emit = defineEmits<{ remove: [handles: ImportFileHandle[]] }>();
 
 // Quotes too: a file name also lands inside a quoted attribute.
@@ -50,7 +53,7 @@ const toHtml = computed(() => {
       .join("");
 });
 
-const groups = computed(() => groupSelection(props.items));
+const groups = computed(() => groupSelection(props.items, props.pooled));
 const collidingFiles = computed(() => groups.value.collisions.flat().length);
 const unmatchedFiles = computed(() =>
   groups.value.unmatched.reduce((n, g) => n + g.files.length, 0),

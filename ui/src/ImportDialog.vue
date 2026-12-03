@@ -4,6 +4,7 @@ import type {
   InputForm,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
+  defaultQualityThreshold,
   DEFAULT_NAME,
   FILE_SHAPE_OPTIONS,
   fileShapesFor,
@@ -27,7 +28,7 @@ import ParsedFilesList from "./ParsedFilesList.vue";
 import FieldValues from "./FieldValues.vue";
 import PatternBuilder from "./PatternBuilder.vue";
 import PatternHelp from "./PatternHelp.vue";
-import { checkSelection, summarizeFields } from "./selection_summary";
+import { checkSelection, pooledFiles, summarizeFields } from "./selection_summary";
 import {
   ALL_EXTENSIONS,
   compilePattern,
@@ -170,9 +171,13 @@ const fields = computed(() =>
   compiled.value.pattern ? summarizeFields(parsed.value, compiled.value.pattern) : [],
 );
 
-const warnings = computed(() =>
-  compiled.value.pattern ? checkSelection(parsed.value, compiled.value.pattern) : [],
-);
+// A nanopore set pools every file of a well (and chain); the wells that touches are
+// listed with the other checks.
+const warnings = computed(() => {
+  if (!compiled.value.pattern) return [];
+  const pooled = isManyReadsForm(draft.form) ? pooledFiles(parsed.value) : undefined;
+  return [...checkSelection(parsed.value, compiled.value.pattern), ...(pooled ? [pooled] : [])];
+});
 
 const canImport = computed(
   () =>
@@ -202,6 +207,10 @@ function doImport() {
   // The close watcher must not roll back once the set is actually imported.
   imported = true;
   app.model.data.name = draft.name.trim();
+  // A new input type starts at its own quality threshold
+  if (draft.form !== saved.form || app.model.data.qualityThreshold === undefined) {
+    app.model.data.qualityThreshold = defaultQualityThreshold(draft.form);
+  }
   app.model.data.form = draft.form;
   // Only a FASTA or FASTQ set can be combined; a trace is one record per file and a
   // nanopore set many reads of one clone per file.
@@ -292,7 +301,12 @@ function doImport() {
       </ul>
     </div>
 
-    <ParsedFilesList :items="parsed" :unit="isCombined ? 'header' : 'file'" @remove="removeFiles" />
+    <ParsedFilesList
+      :items="parsed"
+      :unit="isCombined ? 'header' : 'file'"
+      :pooled="isManyReadsForm(draft.form)"
+      @remove="removeFiles"
+    />
 
     <PlBtnSecondary @click="() => (draft.filePickerOpen = true)">+ add more files</PlBtnSecondary>
 
