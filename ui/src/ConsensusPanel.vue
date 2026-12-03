@@ -97,7 +97,7 @@ const columnDefs: ColDef<Row>[] = [
     flex: 1,
     minWidth: 75,
     type: "numericColumn",
-    headerTooltip: "The entry's reads out of the side's counted reads",
+    headerTooltip: "The entry's reads out of the counted reads of its heavy or light chain (kappa and lambda together)",
     valueFormatter: (p) =>
       p.value === null || p.value === undefined ? "" : `${Math.round(p.value * 100)}%`,
   },
@@ -165,9 +165,10 @@ const columnDefs: ColDef<Row>[] = [
   margin: 16px 0 8px;
 }
 
+/* A side without a call is a failure, in the error colour. */
 .reason {
   margin: 0 0 8px;
-  color: var(--txt-03);
+  color: var(--txt-error);
 }
 
 .grid {

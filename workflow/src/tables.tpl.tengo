@@ -40,7 +40,7 @@ self.body(func(inputs) {
 	toPool := pframes.pFrameBuilder()
 	for id, column in xsv.importFile(
 		inputs.clones, "tsv",
-		exportSpecs.variantSettings(params.blockId, params.properties, params.scheme, sides, params.identityIsName, params.aminoAcid, pairing),
+		exportSpecs.variantSettings(params.blockId, params.properties, params.scheme, sides, params.identityIsName, params.aminoAcid, pairing, params.manyReads == true),
 		{ splitDataAndSpec: true }
 	) {
 		toPool.add("variant." + id, trace.inject(column.spec), column.data)
@@ -54,8 +54,8 @@ self.body(func(inputs) {
 	}
 
 	return {
-		pairsTable: importFrame(inputs.pairs, pairCols.settings(sides, params.aminoAcid)),
-		clonesTable: importFrame(inputs.clones, cloneCols.settings(params.properties, sides, params.identityIsName, params.aminoAcid)),
+		pairsTable: importFrame(inputs.pairs, pairCols.settings(sides, params.aminoAcid, params.manyReads == true)),
+		clonesTable: importFrame(inputs.clones, cloneCols.settings(params.properties, sides, params.identityIsName, params.aminoAcid, params.manyReads == true)),
 		plateSummaryTable: importFrame(inputs.plates, plateCols.settings(sides, params.identityIsName, params.manyReads == true, params.chainsDeclared == true)),
 		plateMap: importFrame(inputs.wells, wellCols.settings(params.properties, sides, params.manyReads == true)),
 		variants: toPool.build()

@@ -339,10 +339,11 @@ lengthColumns := func(chains, ...opts) {
 	return columns
 }
 
-// How much read sits outside the domain, per side (nucleotides), plus a note marking a
-// flank larger than a V-plus-constant read explains. For traceability: the clone sequence
-// is the domain only, so these show what real read it leaves out.
-flankColumns := func(chains) {
+// How much read sits outside the domain, per side (nucleotides), plus, when `note` is
+// set, a note marking a flank larger than a V-plus-constant read explains. For
+// traceability: the clone sequence is the domain only, so these show what real read it
+// leaves out.
+flankColumns := func(chains, note) {
 	columns := []
 	priority := 42500
 	for chain in chains {
@@ -366,6 +367,9 @@ flankColumns := func(chains) {
 				}
 			})
 			priority = priority - 10
+		}
+		if !note {
+			continue
 		}
 		columns = append(columns, {
 			column: SIDE[chain] + "_unusualFlank",
@@ -610,6 +614,7 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	nameId := len(opts) > 0 && opts[0] == true
 	aminoAcid := len(opts) > 1 && opts[1] == true
 	pairing := len(opts) > 2 ? opts[2] : undefined
+	manyReads := len(opts) > 3 && opts[3] == true
 	chains := CHAINS
 	if !is_undefined(sides) {
 		chains = []
@@ -627,7 +632,7 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	}
 	columns = addAll(columns, lengthColumns(chains, aminoAcid))
 	if !aminoAcid {
-		columns = addAll(columns, flankColumns(chains))
+		columns = addAll(columns, flankColumns(chains, !manyReads))
 		columns = addAll(columns, annotationColumns(chains))
 		columns = addAll(columns, germlineSequenceColumns(chains))
 	}

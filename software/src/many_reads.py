@@ -49,6 +49,9 @@ TOO_FEW = "Too few reads for a consensus"
 LEFT_OUT = "Left out of the consensus"
 UNDER_BAR = "Consensus under %s of the chain's reads"
 
+# The plate a read row names when its file name carries none, as the Sanger rows do.
+NO_PLATE = "No plate"
+
 # Which side a locus belongs to: kappa and lambda compete for one light call.
 SIDES = {locus: CLASS_SIDES[chain_class] for locus, chain_class in LOCUS_CLASS.items()}
 
@@ -74,34 +77,52 @@ def read_fastq(path):
         yield from iter_fastq(handle)
 
 
+# Gene-name prefixes that differ from the gene's locus in MiXCR's library: salmon's IGSV,
+# IGSJ and IGSC genes are lambda (IGL).
+LOCUS_OF_PREFIX = {"IGS": "IGL"}
+
+
 def locus(hit):
-    """`IGHV3-23*00` → `IGH`."""
-    return hit[:3].upper() if len(hit) >= 4 else ""
+    """`IGHV3-23*00` → `IGH`; `IGSC1*00` → `IGL`."""
+    prefix = hit[:3].upper() if len(hit) >= 4 else ""
+    return LOCUS_OF_PREFIX.get(prefix, prefix)
+
+
+ALIGNMENT_COLUMNS = ("readId", "bestVHit", "bestJHit", "bestCHit", "nSeqCDR3",
+                     "targetSequences", "bestVAlignment")
+
+
+def require_columns(header, needed, what):
+    """Stops with one line naming the columns of `needed` that MiXCR's `what` table
+    lacks, and the header it has: a renamed column would otherwise read as empty."""
+    missing = [name for name in needed if name not in header]
+    if missing:
+        sys.exit("MiXCR's %s table lacks %s; its header: %s"
+                 % (what, ", ".join(missing), " ".join(header)))
 
 
 def read_alignments(path):
     """MiXCR's per-read table, by read index: the read's locus (or why it has none),
     its CDR3, the start and length of the target MiXCR aligned (the read or its
     reverse complement), and where its V alignment starts on that target with the
-    30 nt from there (None and "" without one). Columns are read by header name."""
+    30 nt from there (None and "" without one). Columns are read by header name; a
+    header without one of ALIGNMENT_COLUMNS stops the run."""
     out = {}
     with open(path, newline="") as handle:
         rows = csv.reader(handle, delimiter="\t")
         header = next(rows, None)
         if header is None:
             return out
-        at = {name: header.index(name) for name in
-              ("readId", "bestVHit", "bestJHit", "bestCHit", "nSeqCDR3", "targetSequences",
-               "bestVAlignment")
-              if name in header}
+        require_columns(header, ALIGNMENT_COLUMNS, "alignment")
+        at = {name: header.index(name) for name in ALIGNMENT_COLUMNS}
 
         for row in rows:
             if not row:
                 continue
 
             def get(name):
-                i = at.get(name)
-                return row[i].strip() if i is not None and i < len(row) else ""
+                i = at[name]
+                return row[i].strip() if i < len(row) else ""
 
             # V and J on one locus; C stands in for a J MiXCR did not find.
             v = locus(get("bestVHit"))
@@ -180,8 +201,8 @@ class Distance:
 
 
 class Grouping:
-    """How CDR3s join a cluster. A CDR3 joins the first
-    centre, in creation order, within the distance and passing the count test or the
+    """How CDR3s join a cluster. A CDR3 joins the closest centre (fewest edits; the
+    earlier between equals) within the distance that passes the count test or the
     homopolymer exception. The count test is mitool refine-tags' (`TagCorrector`): the joining
     CDR3's reads must fit read errors of the centre, lambda = centre reads x the product
     over the edits of (error + background), joined when P(Poisson(lambda) <= reads) <
@@ -220,11 +241,6 @@ def edits_within(a, b, limit):
     return edlib.align(a, b, mode="NW", task="distance", k=limit)["editDistance"]
 
 
-def within(a, b, limit):
-    """Whether `a` and `b` are at most `limit` edits apart."""
-    return edits_within(a, b, limit) >= 0
-
-
 def edit_kinds(a, b):
     """The edits of one shortest alignment of `a` onto `b`: (substitutions,
     insertions and deletions)."""
@@ -252,20 +268,26 @@ def runs(s):
 
 def homopolymer_only(cdr3, centre, homopolymer_min):
     """Whether every difference is a length change of a homopolymer run of at least
-    `homopolymer_min` bases in the centre: the same runs in the same order, and every
-    run whose length differs is that long in the centre."""
+    `homopolymer_min` bases in the centre: the same runs in the same order, every run
+    whose length differs is that long in the centre, and the length changes account
+    for every edit. A base moved from one run to its neighbour is a substitution: it
+    changes two runs by one each but is one edit, so it doesn't pass."""
     a, b = runs(cdr3), runs(centre)
     if len(a) != len(b):
         return False
-    return all(base_a == base_b and (len_a == len_b or len_b >= homopolymer_min)
-               for (base_a, len_a), (base_b, len_b) in zip(a, b))
+    if not all(base_a == base_b and (len_a == len_b or len_b >= homopolymer_min)
+               for (base_a, len_a), (base_b, len_b) in zip(a, b)):
+        return False
+    change = sum(abs(len_a - len_b) for (_, len_a), (_, len_b) in zip(a, b))
+    return change == edlib.align(cdr3, centre, task="distance")["editDistance"]
 
 
 def cluster_cdr3s(cdr3s, distance, grouping):
-    """Distinct CDR3s, most reads first (ties by sequence), each join the first centre
-    within the centre's distance that the grouping accepts, else start a new cluster.
-    Then, if on, the fold. Returns the centres in creation order (None for a cluster
-    folded away) and each CDR3's cluster index."""
+    """Distinct CDR3s, most reads first (ties by sequence), each join the closest centre
+    (fewest edits, within the centre's distance) that the grouping accepts, else start a
+    new cluster; between equally close centres, the earlier one. Then, if on, the fold.
+    Returns the centres in creation order (None for a cluster folded away) and each
+    CDR3's cluster index."""
     counts = collections.Counter(cdr3s)
     centres, member_of = [], {}
 
@@ -279,12 +301,15 @@ def cluster_cdr3s(cdr3s, distance, grouping):
         return poisson_cdf(counts[cdr3], lam) < 1 - grouping.power
 
     for cdr3 in sorted(counts, key=lambda s: (-counts[s], s)):
+        best = None
         for index, centre in enumerate(centres):
-            if not within(cdr3, centre, distance.limit(centre)):
+            edits = edits_within(cdr3, centre, distance.limit(centre))
+            if edits < 0 or (best is not None and edits >= best[0]):
                 continue
             if accepts(cdr3, centre):
-                member_of[cdr3] = index
-                break
+                best = (edits, index)
+        if best is not None:
+            member_of[cdr3] = best[1]
         else:
             member_of[cdr3] = len(centres)
             centres.append(cdr3)
@@ -490,8 +515,8 @@ def write_split(reads_path, alignments_path, distance, dissolve_under, min_reads
         qualities.append(read_qscore(quality))
         lengths.append(len(bases))
         pool = plan[int(pool_id[1:])] if plan else {}
-        read_rows.write("%s\t%s\t%s\t%s\t%d\n" % (name, pool.get("plate", ""), pool.get("well", ""),
-                                                 qualities[-1], len(bases)))
+        read_rows.write("%s\t%s\t%s\t%s\t%d\n" % (name, pool.get("plate") or NO_PLATE,
+                                                 pool.get("well", ""), qualities[-1], len(bases)))
         file_qualities[file_id].append(qualities[-1])
         file_lengths[file_id].append(len(bases))
         if min_read_quality and qualities[-1] < min_read_quality:
@@ -536,12 +561,16 @@ def read_consensuses(path, split, min_share):
     """The exported consensuses by pool, and each cluster's reads in a consensus and in
     a kept one, as (by_pool, {cluster: {"built", "kept"}}). A header reads `@<index>
     W=<reads> CELL|<cluster>`: W is the number of reads the consensus was built from. A
-    consensus is kept when W reaches `min_share` of its group's counted reads. Sorted
-    by reads, then by sequence, so the result does not depend on mitool's order."""
+    consensus is kept when W reaches `min_share` of its side's counted reads in the pool
+    (heavy, or kappa and lambda together). Sorted by reads, then by sequence, so the
+    result does not depend on mitool's order."""
     by_pool = {}
     support = collections.defaultdict(lambda: {"built": 0, "kept": 0})
     if path is None or not pathlib.Path(path).exists():
         return by_pool, support
+    side_counted = collections.Counter()
+    for group in split["groups"].values():
+        side_counted[(group["pool"], SIDES.get(group["locus"]))] += group["counted"]
     lines = pathlib.Path(path).read_text().splitlines()
     for i in range(0, len(lines) - 3, 4):
         fields = lines[i][1:].split()
@@ -550,7 +579,7 @@ def read_consensuses(path, split, min_share):
         group = split["groups"][split["clusters"][cluster]["group"]]
         reads = int(float(weight))
         support[cluster]["built"] += reads
-        if reads < min_share * group["counted"]:
+        if reads < min_share * side_counted[(group["pool"], SIDES.get(group["locus"]))]:
             continue
         support[cluster]["kept"] += reads
         by_pool.setdefault(group["pool"], []).append({
@@ -853,7 +882,8 @@ def main(argv):
     contract.add_argument("manifest")
     contract.add_argument("split")
     contract.add_argument("--min-share", type=float, default=0.03,
-                          help="the fewest reads a consensus needs, as a share of its group")
+                          help="the fewest reads a consensus needs, as a share of its side's "
+                               "counted reads in the pool (kappa and lambda together)")
     contract.add_argument("--min-side-reads", type=int, default=10,
                           help="without a declared chain, the fewest counted reads a side "
                                "needs to get its own sequence")

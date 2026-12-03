@@ -1,4 +1,5 @@
 help := import(":result-help")
+sequenceCols := import(":sequence-cols")
 
 // The p-column shape of the clone table: one row per distinct antibody, with
 // every well it was seen in.
@@ -86,6 +87,9 @@ settings := func(properties, sides, ...opts) {
 	// An amino-acid set has no nucleotide and no MiXCR germline, so the gene,
 	// isotype and nt columns are left out.
 	aminoAcid := len(opts) > 1 ? opts[1] : false
+	// A many-reads (nanopore) side is a consensus: its labels and help are the
+	// Sequences table's, and the Sanger-only fields are left out.
+	manyReads := len(opts) > 2 && opts[2] == true
 	wellsLabel := nameId ? "Sequence IDs" : "Wells"
 	wellCountLabel := nameId ? "Number of Sequences" : "Number of Wells"
 	perWell := nameId ? " (per Sequence)" : " (per Well)"
@@ -108,9 +112,19 @@ settings := func(properties, sides, ...opts) {
 			if aminoAcid && isGene[f] == true {
 				continue
 			}
+			if manyReads && sequenceCols.SANGER_ONLY[f] {
+				continue
+			}
+			label := LABELS[f]
+			if manyReads && !is_undefined(sequenceCols.CONSENSUS_LABELS[f]) {
+				label = sequenceCols.CONSENSUS_LABELS[f]
+			}
 			name := side + "_" + f
-			columns = append(columns,
-				col(name, TYPES[f], title + " " + LABELS[f], SHOWN[name] == true))
+			c := col(name, TYPES[f], title + " " + label, SHOWN[name] == true)
+			if manyReads && !is_undefined(help.CONSENSUS_SIDE[f]) {
+				c.spec.annotations["pl7.app/description"] = help.CONSENSUS_SIDE[f]
+			}
+			columns = append(columns, c)
 		}
 		// Isotype is a heavy-chain property (IgG/IgM/...); a light chain has none, its
 		// class being its C gene (kappa/lambda). So it is a heavy-only column.

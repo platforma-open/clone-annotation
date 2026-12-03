@@ -172,7 +172,7 @@ def reason_help(many_reads=False, settings=None, chains_declared=False):
     texts[COMPETING] = ("A second productive consensus has at least %s of the main one's reads, "
                         "so the main one can't be chosen. Usually two templates in one well."
                         % _percent(settings.max_ratio))
-    texts[LOW_SHARE] = ("The main consensus holds less than %s of this side's reads. The rest are "
+    texts[LOW_SHARE] = ("The main consensus holds less than %s of its heavy or light chain's reads. The rest are "
                         "in other consensuses, often artefacts, or in groups too small to build "
                         "one." % _percent(settings.min_share))
     texts[FEW_READS] = "The main consensus is built from fewer than %d reads." % settings.min_reads
@@ -270,6 +270,36 @@ def pairing_applies(annotations, declared, by_side=False, min_well_share=0.1):
     labels = {e["declaredChain"].strip().lower() for e in annotations}
     labels.discard("")
     return declared and len({DECLARED_CLASS.get(label, label) for label in labels}) >= 2
+
+
+def mark_stray_sides(annotations, min_well_share=0.1):
+    """A many-reads set without chain names where pairing is off because one side
+    shows in fewer than `min_well_share` of the wells, while the other reaches it: that
+    rare side's sequence is a stray in any well that also holds the main side, and gets
+    `straySide`. It then counts in neither the well's verdict nor the exported clone.
+    A well holding only the rare side keeps it."""
+    wells = {(e["plate"], e["well"]) for e in annotations}
+    found = {"heavy": set(), "light": set()}
+    for e in annotations:
+        side = SIDES.get(chain_class(e))
+        if side in found:
+            found[side].add((e["plate"], e["well"]))
+    need = max(1, min_well_share * len(wells))
+    main = [side for side, where in found.items() if len(where) >= need]
+    if len(main) != 1:
+        return
+    for e in annotations:
+        side = SIDES.get(chain_class(e))
+        if side and side not in main and (e["plate"], e["well"]) in found[main[0]]:
+            e["straySide"] = True
+
+
+def counts_as_chain(entry):
+    """Whether a sequence stands for its side of the well in the Plate Map, the
+    pairings and the exported clones: not a stray of a rare side, and not a file whose
+    named chain wasn't found (it holds only the well's other file's chain)."""
+    return (not entry.get("straySide")
+            and NAMED_ABSENT not in (entry.get("callReasons") or ()))
 
 
 def pair_up(annotations, declared, by_side=False, min_well_share=0.1):
@@ -782,18 +812,36 @@ def codon_reader(nucleotide, frame):
     return codon
 
 
-def read_mixcr(path):
+# MIXCR_FIELDS the main pass exports for many-reads sets only.
+MANY_READS_MIXCR_FIELDS = ("cdr3Begin", "cdr3End")
+
+
+def require_columns(header, needed, what):
+    """Stops with one line naming the columns of `needed` that MiXCR's `what` table
+    lacks, and the header it has: a renamed column would otherwise read as empty."""
+    missing = [name for name in needed if name not in header]
+    if missing:
+        sys.exit("MiXCR's %s table lacks %s; its header: %s"
+                 % (what, ", ".join(missing), " ".join(header)))
+
+
+def read_mixcr(path, many_reads=False):
+    """Per read id, the MIXCR_FIELDS of the main pass (the many-reads ones only for a
+    many-reads set). A header without one of them stops the run."""
     if path is None or not pathlib.Path(path).exists():
         return {}
     with open(path, newline="") as handle:
         rows = list(csv.reader(handle, delimiter="\t"))
-    if len(rows) < 2:
+    if not rows:
         return {}
     header = rows[0]
+    require_columns(header, [column for name, column in MIXCR_FIELDS.items()
+                             if many_reads or name not in MANY_READS_MIXCR_FIELDS],
+                    "alignment")
+    if len(rows) < 2:
+        return {}
     where = {name: header.index(column) for name, column in MIXCR_FIELDS.items()
              if column in header}
-    if "id" not in where:
-        return {}
 
     # The segments markup and the window nucleotides it is measured on, matched by
     # prefix because MiXCR renames the window feature in the header.
@@ -838,16 +886,20 @@ def read_constant(path, fields=None, keep_empty=False):
     """Per read id, the `fields` (name to MiXCR column) of the C-boundary pass; by default
     C gene, C hit and isotype. A read with none of them is left out: its 3' tail is not a
     real constant region, which is the honest answer. `keep_empty` keeps every field,
-    empty or not, for the frame flags."""
+    empty or not, for the frame flags. A header without the read id or one of the
+    fields stops the run."""
     fields = fields or _CONSTANT_FIELDS
     out = {}
     if path is None or not pathlib.Path(path).exists():
         return out
     with open(path, newline="") as handle:
         rows = list(csv.reader(handle, delimiter="\t"))
-    if len(rows) < 2 or "descrsR1" not in rows[0]:
+    if not rows:
         return out
     header = rows[0]
+    require_columns(header, ["descrsR1"] + list(fields.values()), "constant-region")
+    if len(rows) < 2:
+        return out
     id_at = header.index("descrsR1")
     where = {name: header.index(col) for name, col in fields.items() if col in header}
     for row in rows[1:]:
@@ -1226,8 +1278,9 @@ def consensus_rows(entries, shown, side_reads):
 
 def mark_other_chain(annotations, sequences, share):
     """A set whose file names give the chain: in each file, a consensus of the other
-    chain that is the main consensus of the well's other file, called or not, is that
-    file's chain leaking in and gets `partnerChain`. Any other consensus of the other
+    chain that is the main consensus of the well's other file, called or not, or the
+    largest consensus of that file's side, is that file's chain leaking in and gets
+    `partnerChain`. Any other consensus of the other
     chain with at least `share` of the called chain's reads gets `otherChain`, and so
     does the file's sequence, for the warning."""
     counted = {s["id"]: s.get("sideCounted") or 0 for s in sequences}
@@ -1242,8 +1295,14 @@ def mark_other_chain(annotations, sequences, share):
             main, total = mains[entry["id"]], counted.get(entry["id"], 0)
             if main is None:
                 continue
-            partner = {tuple(m["key"]) for i, m in mains.items()
-                       if i != entry["id"] and m is not None}
+            partner = set()
+            for other in entries:
+                main_other = mains[other["id"]]
+                if other is entry or main_other is None:
+                    continue
+                partner.add(tuple(main_other["key"]))
+                same_side = [r for r in other["consensusList"] if r["side"] == main_other["side"]]
+                partner.add(tuple(max(same_side, key=lambda r: r["reads"])["key"]))
             for row in entry["consensusList"]:
                 if row["side"] == main["side"]:
                     continue
@@ -1389,7 +1448,7 @@ def sides_found(annotations):
     plate has no light columns at all. Where nothing was numbered there is no
     evidence either way, and both sides stay.
     """
-    seen = {SIDES.get(e.get("observedChain", "")) for e in annotations}
+    seen = {SIDES.get(e.get("observedChain", "")) for e in annotations if not e.get("straySide")}
     found = [side for side in ("heavy", "light") if side in seen]
     return found or ["heavy", "light"]
 
@@ -1444,6 +1503,8 @@ def candidate_pairings(annotations):
     """
     groups = {}
     for entry in annotations:
+        if not counts_as_chain(entry):
+            continue
         key = ("read", entry["id"]) if entry.get("construct") else ("clone", entry.get("pairKey", ""))
         groups.setdefault(key, []).append(entry)
 
@@ -1764,15 +1825,16 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
 def chain_reasons(entry):
     """What is wrong with one chain the sequence identified, as failed and warning reasons."""
     failed, warning = set(), set()
-    if entry.get("status") != STATUS_ANNOTATED:
+    if "callReasons" in entry:
+        # A many-reads side carries the calling stage's reasons, the same ones the side
+        # panel shows (a side that can't be called gets its own entry's reason).
+        failed |= set(entry["callReasons"])
+    elif entry.get("status") != STATUS_ANNOTATED:
         failed.add("Annotation failed")
     elif not entry.get("domainComplete"):
         failed.add("Incomplete domain")
-    elif entry.get("stopRegion") and "callReasons" not in entry:
+    elif entry.get("stopRegion"):
         failed.add("Non productive")
-    # A many-reads side carries the calling stage's reasons instead ("Stop codon" in
-    # place of "Non productive").
-    failed |= set(entry.get("callReasons") or ())
     if entry.get("pairStatus") == UNPAIRED:
         failed.add("Missing chain")
     if entry.get("pairStatus") == AMBIGUOUS:
@@ -1807,6 +1869,8 @@ def well_verdicts(annotations, sequences):
 
     out = []
     for (plate, well), members in sorted(groups.items()):
+        # A stray of a rare side doesn't count for the well (see mark_stray_sides).
+        members = [e for e in members if not e.get("straySide")]
         described = [e for e in members if e.get("observedChain")]
         read = [e for e in members if by_id.get(e["id"], {}).get("source") != "none"]
         failed, warning = set(), set()
@@ -2017,7 +2081,7 @@ def write_wells(path, verdicts, annotations, sequences, properties, well_stats=N
     sides = {}
     for entry in annotations:
         side = SIDES.get(entry.get("observedChain", ""))
-        if side:
+        if side and counts_as_chain(entry):
             sides.setdefault((entry["plate"], entry["well"], side), entry)
 
     placed = {}
@@ -2130,7 +2194,7 @@ def main(argv=None):
     trace_report = json.loads(pathlib.Path(args.report).read_text())
     sequences = trace_report["sequences"]
     by_bucket = {b: read_anarci(getattr(args, "csv_%s" % b.lower())) for b in BUCKETS}
-    aligned = read_mixcr(args.mixcr)
+    aligned = read_mixcr(args.mixcr, args.multi_consensus)
     constant = read_constant(args.constant)
     frame_flags = (read_constant(args.constant, _FRAME_FIELDS, keep_empty=True)
                    if args.multi_consensus else {})
@@ -2158,12 +2222,14 @@ def main(argv=None):
         entry["aa"] = amino
         if nucleotide:
             entry["nt"] = bases
-            # How much read sits outside the domain, per side, for traceability. A flank
-            # larger than a V-plus-constant read explains gets an informational note.
+            # How much read sits outside the domain at each end (5' and 3'), for
+            # traceability. Flanks larger than a V-plus-constant read explains get an
+            # informational note; not for a many-reads consensus, which runs from the
+            # leader into the constant region.
             flanks = read_flanks(nucleotide, frame, bases.get("VDJRegion", ""))
             if flanks:
                 entry["flank5Nt"], entry["flank3Nt"] = flanks
-                if flanks[0] + flanks[1] > FLANK_UNUSUAL_NT:
+                if not args.multi_consensus and flanks[0] + flanks[1] > FLANK_UNUSUAL_NT:
                     entry["unusualFlank"] = "yes"
         # CDR3 length from the regions the block itself built, so it matches
         # the block's own CDR3 columns. nt in nucleotides, aa in residues.
@@ -2397,6 +2463,9 @@ def main(argv=None):
         mark_other_wells(annotations)
     unpaired, mismatched = pair_up(annotations, args.chains_declared, args.pair_by_side,
                                    args.pair_min_well_share)
+    if args.pair_by_side and not pairing_applies(annotations, False, True,
+                                                 args.pair_min_well_share):
+        mark_stray_sides(annotations, args.pair_min_well_share)
 
     properties = (
         json.loads(pathlib.Path(args.properties).read_text()) if args.properties else []

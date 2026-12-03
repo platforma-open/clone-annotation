@@ -2,17 +2,23 @@ ll := import("@platforma-sdk/workflow-tengo:ll")
 exec := import("@platforma-sdk/workflow-tengo:exec")
 assets := import("@platforma-sdk/workflow-tengo:assets")
 
-// The fewest reads a consensus is built from (KCA's minRecordsPerConsensus); the
-// split leaves smaller clusters out of the assembly, a rescue tie ignores them, and a
-// call needs as many. One value for all four.
+f := exec.formula
+
+// The fewest reads a consensus is built from (KCA's minRecordsPerConsensus). The same
+// value sets which clusters the split assembles, which count in a rescue tie and which
+// are dissolved after the rescue.
 MIN_READS := 3
+
+// The fewest reads a side's call needs; a main consensus with fewer fails with "Few
+// reads in main consensus".
+MIN_CALL_READS := 5
 
 // KCA (mitool's consensus assembler) settings per input form, as -O overrides.
 // Nanopore: a wide band and a cheap gap for indel-heavy reads, a k-mer seed that
 // tolerates errors, no grey zone (the discard limits equal the accept limits), and at
 // least MIN_READS reads per consensus. KCA runs per CDR3 cluster, so it keeps every
-// consensus whatever its share; the share bar is applied over the whole group (well x
-// locus) afterwards (SPLIT_SETTINGS.minShare).
+// consensus whatever its share; the share bar is applied over the pool's whole side
+// (heavy, or kappa and lambda together) afterwards (SPLIT_SETTINGS.minShare).
 KCA_OVERRIDES := {
 	fastqOnt: [
 		"aAssemblerParameters.bandWidth=20",
@@ -29,20 +35,20 @@ KCA_OVERRIDES := {
 // How many_reads.py splits the reads before the assembly (split) and picks the kept
 // consensuses (contract), per input form.
 // - cutAtV: each read is cut where MiXCR's V alignment starts.
-// - CDR3 grouping: a CDR3 joins the first centre within max(distanceFloor,
-//   ceil(distanceShare x centre length)) edits that passes mitool's count test (each
-//   edit an error at Phred countTestQuality plus a background per substitution or
-//   indel, power countTestPower), or that differs only in homopolymer runs of at least
-//   homopolymerMin bases. A cluster with fewer than foldUnder reads with a CDR3 folds
-//   into the nearest larger one.
+// - CDR3 grouping: a CDR3 joins the closest centre (fewest edits; the earlier between
+//   equals) within max(distanceFloor, ceil(distanceShare x centre length)) edits that
+//   passes mitool's count test (each edit an error at Phred countTestQuality plus a
+//   background per substitution or indel, power countTestPower), or that differs only
+//   in homopolymer runs of at least homopolymerMin bases. A cluster with fewer than
+//   foldUnder reads with a CDR3 folds into the nearest larger one.
 // - Rescue: a read without a readable CDR3 joins the cluster whose CDR3 it contains;
 //   in a tie, clusters with fewer than tieMinReads reads with a CDR3 don't count.
 // - Then a cluster with fewer than dissolveUnder reads is dissolved and its reads left
 //   out (0 = off); a group with no cluster left stays whole.
-// - A consensus is kept when it holds at least minShare of its group's (well x locus)
-//   counted reads. Without chain names in the files, a side (heavy, or kappa and
-//   lambda) gets its own sequence with at least minSideReads counted reads and
-//   minSideShare of the well's.
+// - A consensus is kept when it holds at least minShare of its side's counted reads in
+//   the pool (heavy, or kappa and lambda together). A pool is a well, or a file when
+//   the files carry chain names. Without chain names, a side gets its own sequence
+//   with at least minSideReads counted reads and minSideShare of the well's.
 SPLIT_SETTINGS := {
 	fastqOnt: {
 		distanceFloor: 3,
@@ -92,7 +98,7 @@ CALL_SETTINGS := {
 	fastqOnt: {
 		minCallShare: 0.5,
 		maxSecondRatio: 0.5,
-		minCallReads: MIN_READS,
+		minCallReads: MIN_CALL_READS,
 		frameCdr3Shift: 3,
 		frameJGap: 100,
 		pairMinWellShare: 0.1,
@@ -118,11 +124,14 @@ build := func(groups, form) {
 	parse := exec.builder().
 		software(mitoolSw).
 		secret("MI_LICENSE", "MI_LICENSE").
-		resources({ onCPU: { cpu: 2, ram: "4GiB" } }).
+		resources({ onCPU: { cpu: 2, ram: "2GiB" } }).
 		inMediumQueue().
 		printErrStreamToStdout().
 		mkDir("groups").
 		arg("parse").
+		// Without a thread count mitool starts one per host core, and their memory
+		// outgrows the heap.
+		arg("--threads").argExpr("{system.cpu}").
 		arg("--pattern").arg("^(R1:*)").
 		arg("groups/{{CELL}}.fastq").
 		arg("parsed.mic").
@@ -132,10 +141,14 @@ build := func(groups, form) {
 	}
 	parsed := parse.run()
 
+	// Its threads assemble up to 8 clusters at once, so its memory follows the largest
+	// clusters, which no file size shows; the floor and cap keep the request legal.
+	consensusRam := f.gib(3).plus(f.size("mic").times(30)).
+		between(f.gib(4), f.gib(32)).staticFallback(f.gib(16))
 	consensus := exec.builder().
 		software(mitoolSw).
 		secret("MI_LICENSE", "MI_LICENSE").
-		resources({ onCPU: { cpu: 8, ram: "8GiB" } }).
+		resources({ onCPU: { cpu: 8, ram: consensusRam } }).
 		inMediumQueue().
 		printErrStreamToStdout().
 		arg("consensus").
@@ -146,7 +159,7 @@ build := func(groups, form) {
 		consensus.arg("-O" + o)
 	}
 	built := consensus.
-		addFile("parsed.mic", parsed.getFile("parsed.mic")).
+		addFile("parsed.mic", parsed.getFile("parsed.mic"), { tag: "mic" }).
 		arg("parsed.mic").
 		arg("consensus.mic").
 		saveFile("consensus.mic").
@@ -155,7 +168,7 @@ build := func(groups, form) {
 	exported := exec.builder().
 		software(mitoolSw).
 		secret("MI_LICENSE", "MI_LICENSE").
-		resources({ onCPU: { cpu: 1, ram: "4GiB" } }).
+		resources({ onCPU: { cpu: 1, ram: "1GiB" } }).
 		inMediumQueue().
 		printErrStreamToStdout().
 		arg("export-fastq").

@@ -150,10 +150,11 @@ export function recordCheckPending(data: RecordCheckData): boolean {
   return key !== undefined && data.recordChecked !== key;
 }
 
+// MiXCR's library holds no light-chain genes for alpaca and spalax, so their labels say so.
 export const SPECIES_OPTIONS = [
-  { label: "Alpaca (Vicugna pacos)", value: "alpaca" },
+  { label: "Alpaca (Vicugna pacos), heavy-chain genes only", value: "alpaca" },
   { label: "Atlantic salmon (Salmo salar)", value: "salmon" },
-  { label: "Blind mole rat (Spalax galili)", value: "spalax" },
+  { label: "Blind mole rat (Spalax galili), heavy-chain genes only", value: "spalax" },
   { label: "Chicken (Gallus gallus)", value: "gallus" },
   { label: "Cynomolgus macaque (Macaca fascicularis)", value: "mfas" },
   { label: "Dog (Canis lupus familiaris)", value: "dog" },
@@ -352,6 +353,14 @@ export type QcTotal = {
   uniqueAntibodies: number;
   /** Repeats across the whole set, so not an average of the plate rows. */
   redundantShare: number;
+  /** Many-reads sets (nanopore) only: reads used in a kept consensus, out of all reads. */
+  keptReadsShare?: number;
+  /** Many-reads sets: wells where a side has more than one consensus. */
+  multiConsensusWells?: number;
+  /** Many-reads sets: every read of the set, before any is dropped. */
+  totalReads?: number;
+  meanReadQuality?: number | null;
+  medianReadLength?: number | null;
 };
 
 export type AnnotationReport = {

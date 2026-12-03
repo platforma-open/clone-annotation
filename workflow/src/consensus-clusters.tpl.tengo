@@ -23,8 +23,7 @@ self.body(func(inputs) {
 	ll.assert(is_map(clusters), "clusters must be a map of file name to file")
 
 	// The cluster id, the file name between prefix and suffix, becomes the CELL tag
-	// that the consensus headers carry back. Sorted, so every render builds the same
-	// jobs.
+	// that the consensus headers carry back.
 	groups := {}
 	for fileName in maps.getKeys(clusters) {
 		if text.has_prefix(fileName, CLUSTER_PREFIX) && text.has_suffix(fileName, CLUSTER_SUFFIX) {
@@ -36,6 +35,7 @@ self.body(func(inputs) {
 	manyReadsSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:many-reads")
 	contract := exec.builder().
 		software(manyReadsSw).
+		resources({ onCPU: { cpu: 1, ram: "1GiB" } }).
 		addFile("split.json", inputs.split).
 		writeFile(tracy.planName, params.plan).
 		writeFile(tracy.manifestName, params.manifest).

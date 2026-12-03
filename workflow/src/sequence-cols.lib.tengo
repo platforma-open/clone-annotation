@@ -142,7 +142,9 @@ settings := func(properties, ...opts) {
 	if !aminoAcid {
 		columns = append(columns, col("flank5Nt", "Long", "Read nt before the Domain"))
 		columns = append(columns, col("flank3Nt", "Long", "Read nt after the Domain"))
-		columns = append(columns, col("unusualFlank", "String", "Extra Read Beyond Domain"))
+		if !manyReads {
+			columns = append(columns, col("unusualFlank", "String", "Extra Read Beyond Domain"))
+		}
 		columns = append(columns, col("vGene", "String", "V Gene"))
 		columns = append(columns, col("dGene", "String", "D Gene"))
 		columns = append(columns, col("jGene", "String", "J Gene"))

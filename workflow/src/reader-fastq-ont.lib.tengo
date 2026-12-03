@@ -6,6 +6,8 @@ consensus := import(":consensus")
 mixcr := import(":mixcr")
 tracy := import(":tracy")
 
+f := exec.formula
+
 consensusTpl := assets.importTemplate(":consensus-clusters")
 
 // Where the staged FASTQ files sit inside the job.
@@ -24,6 +26,7 @@ read := func(input) {
 	// Every read in one FASTQ, named by its pool and file, for one MiXCR run.
 	pools := exec.builder().
 		software(manyReadsSw).
+		resources({ onCPU: { cpu: 1, ram: "512MiB" } }).
 		writeFile(tracy.planName, input.plan).
 		mkDir(filesDir).
 		arg("pools").
@@ -45,7 +48,7 @@ read := func(input) {
 		boundary: "C",
 		input: { name: "reads.fastq", file: pooled.getFile("reads.fastq") },
 		output: "reads.vdjca",
-		resources: { onCPU: { cpu: 8, ram: "8GiB" } }
+		resources: { onCPU: { cpu: 8, ram: "4GiB" } }
 	})
 
 	// One row per aligned read, matched to the read by its index in reads.fastq.
@@ -53,11 +56,11 @@ read := func(input) {
 		software(mixcrSw).
 		env("MI_USE_SYSTEM_CA", "true").
 		secret("MI_LICENSE", "MI_LICENSE").
-		resources({ onCPU: { cpu: 2, ram: "4GiB" } }).
+		resources({ onCPU: { cpu: 2, ram: "2GiB" } }).
 		addFile("reads.vdjca", aligned.getFile("reads.vdjca")).
 		arg("exportAlignments").
 		arg("--drop-default-fields").
-		arg("-readId").
+		arg("-readIds").
 		arg("-vHit").
 		arg("-jHit").
 		arg("-cHit").
@@ -74,11 +77,15 @@ read := func(input) {
 
 	// The read set, split by pool, locus and CDR3 cluster. The clusters' names are known
 	// only once this has run, so the assembly is built by a template that receives them.
+	// Its memory grows with MiXCR's table and the reads, plus the largest pool's reads,
+	// which no file size shows; the floor and cap keep the request legal.
+	splitRam := f.mib(512).plus(f.size("alignments").times(4)).plus(f.size("reads").dividedBy(6)).
+		between(f.gib(1), f.gib(64)).staticFallback(f.gib(8))
 	splitter := exec.builder().
 		software(manyReadsSw).
-		resources({ onCPU: { cpu: 1, ram: "4GiB" } }).
-		addFile("reads.fastq", pooled.getFile("reads.fastq")).
-		addFile("alignments.tsv", exported.getFile("alignments.tsv")).
+		resources({ onCPU: { cpu: 1, ram: splitRam } }).
+		addFile("reads.fastq", pooled.getFile("reads.fastq"), { tag: "reads" }).
+		addFile("alignments.tsv", exported.getFile("alignments.tsv"), { tag: "alignments" }).
 		arg("split").
 		arg("reads.fastq").
 		arg("alignments.tsv").

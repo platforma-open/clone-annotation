@@ -145,6 +145,16 @@ def write_anarci_typed(path, rows, chain_type):
                             + [residue(n) for n in range(1, 131)])
 
 
+def full_header(line):
+    """A MiXCR main-table header line with the columns annotate.py requires on a Sanger
+    set appended; rows that stop short read them as empty."""
+    from annotate import MANY_READS_MIXCR_FIELDS, MIXCR_FIELDS
+    columns = line.rstrip("\n").split("\t")
+    columns += [c for name, c in MIXCR_FIELDS.items()
+                if name not in MANY_READS_MIXCR_FIELDS and c not in columns]
+    return "\t".join(columns) + "\n"
+
+
 def run_annotate(work, report, extra):
     out = os.path.join(work, "annotation.json")
     subprocess.run(
@@ -241,9 +251,9 @@ def test_germline_joins_positionally_and_its_absence_is_reported():
     # fields after them, so the names are what the reader has to go on.
     mixcr = os.path.join(work, "alignments.tsv")
     with open(mixcr, "w") as handle:
-        handle.write("readId\ttargetSequences\taaSeqCDR3\ttopChains\tdescrsR1"
-                     "\tbestVGene\tbestDGene\tbestJGene"
-                     "\tbestVHit\tbestDHit\tbestJHit\tbestVHitScore\tbestVAlignment\n")
+        handle.write(full_header("readId\ttargetSequences\taaSeqCDR3\ttopChains\tdescrsR1"
+                                 "\tbestVGene\tbestDGene\tbestJGene"
+                                 "\tbestVHit\tbestDHit\tbestJHit\tbestVHitScore\tbestVAlignment\n"))
         handle.write("0\tACGT\tCARDY\tIGH\tm0\tIGHV3-23\t-\tIGHJ4"
                      "\tIGHV3-23*00\t-\tIGHJ4*00\t900\tSA63G\n")
 
@@ -301,7 +311,7 @@ def test_mutation_and_germline_columns_join_each_sequence():
     junction = {"nLengthVJJunction": "", "nLengthVDJunction": "3", "nLengthDJJunction": "4"}
     jun_cols = list(junction)
     with open(mixcr, "w") as handle:
-        handle.write("\t".join(gene_cols + mut_cols + jun_cols) + "\n")
+        handle.write(full_header("\t".join(gene_cols + mut_cols + jun_cols)))
         handle.write("\t".join(gene_vals + [MUTATION_HEADER[c] for c in mut_cols]
                                + [junction[c] for c in jun_cols]) + "\n")
 
@@ -403,9 +413,9 @@ def test_read_mixcr_captures_the_segment_window_columns():
     work = tempfile.mkdtemp()
     path = os.path.join(work, "alignments.tsv")
     with open(path, "w") as handle:
-        handle.write("descrsR1\ttopChains\tnSeqCDR1_TO_CDR3\t"
-                     "nAnnotationOfSegmentsForCDR1_TO_CDR3\t"
-                     "bestVAlignment\tbestDAlignment\tbestJAlignment\ttargetSequences\n")
+        handle.write(full_header("descrsR1\ttopChains\tnSeqCDR1_TO_CDR3\t"
+                                 "nAnnotationOfSegmentsForCDR1_TO_CDR3\t"
+                                 "bestVAlignment\tbestDAlignment\tbestJAlignment\ttargetSequences\n"))
         handle.write("r0\tIGL\tACGTACGT\t1:0+5|3:5+3\t"
                      "0|8|8|0|8|SA2G|50.0\t\t0|4|4|8|12||20.0\tACGTACGTGGGG\n")
     hits = read_mixcr(path)
@@ -752,7 +762,7 @@ def test_scfv_germline_attaches_to_each_domain():
     write_anarci_typed(csv_kl, [("s0|0", "120.0", 150)], "K")
     mixcr = os.path.join(work, "alignments.tsv")
     with open(mixcr, "w") as handle:  # each domain aligned on its own, keyed by side
-        handle.write("descrsR1\ttopChains\tbestVGene\tbestVHit\n")
+        handle.write(full_header("descrsR1\ttopChains\tbestVGene\tbestVHit\n"))
         handle.write("s0::H\tIGH\tIGHV3-23\tIGHV3-23*00\n")
         handle.write("s0::KL\tIGK\tIGKV1-5\tIGKV1-5*00\n")
     ann = run_annotate(work, report, ["--csv_h", csv_h, "--csv_kl", csv_kl,
@@ -838,7 +848,7 @@ def test_an_scfv_constant_call_goes_to_the_domain_of_its_locus():
     work = tempfile.mkdtemp()
     mixcr = os.path.join(work, "alignments.tsv")
     with open(mixcr, "w") as handle:
-        handle.write("descrsR1\ttopChains\tbestVGene\tbestVHit\n")
+        handle.write(full_header("descrsR1\ttopChains\tbestVGene\tbestVHit\n"))
         handle.write("s0::H\tIGH\tIGHV3-23\tIGHV3-23*00\n")
         handle.write("s0::KL\tIGK\tIGKV1-5\tIGKV1-5*00\n")
     constant = os.path.join(work, "constant.tsv")
@@ -910,7 +920,7 @@ def test_a_missing_mutation_header_is_not_guessed():
     # Only the gene calls, none of the mutation columns.
     mixcr = os.path.join(work, "alignments.tsv")
     with open(mixcr, "w") as handle:
-        handle.write("descrsR1\ttopChains\tbestVGene\tbestVHit\n")
+        handle.write(full_header("descrsR1\ttopChains\tbestVGene\tbestVHit\n"))
         handle.write("m0\tIGH\tIGHV3-23\tIGHV3-23*00\n")
 
     e = {a["id"]: a for a in

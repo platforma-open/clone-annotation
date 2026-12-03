@@ -16,11 +16,11 @@ SEQUENCE := {
 	qualityScale: "\"consensus\" when the quality comes from merging both reads, \"read\" when it comes from one read.",
 	mismatches: "Positions where the forward and reverse reads overlap but call different bases.",
 	extraReads: "Extra files for the same well, chain and direction. Only the first one is used.",
-	readSupport: "Reads behind the main consensus of this side of the well. Consensuses with the same V gene, J gene and CDR3 count as one, their reads summed.",
+	readSupport: "Reads behind the main consensus of this heavy or light chain in the well. Consensuses with the same V gene, J gene and CDR3 count as one, their reads summed.",
 	callShare: "Reads in Main Consensus out of Counted Reads. Kappa and lambda count together.",
-	sideCounted: "Reads of this side of the well that went into a CDR3 group: reads with a CDR3, plus reads placed by the CDR3 they contain. The denominator of Share of Main Consensus.",
+	sideCounted: "Reads of this heavy or light chain in the well that went into a CDR3 group: reads with a CDR3, plus reads placed by the CDR3 they contain. The denominator of Share of Main Consensus.",
 	totalReads: "Reads in the files of this well (and chain, when the file names give one), before any read is dropped. Reads of every chain in those files count.",
-	consensuses: "Consensuses on this side of the well, the main one included; those with the same V gene, J gene and CDR3 count as one. More than one means the well holds other clones or artefacts.",
+	consensuses: "Consensuses of this heavy or light chain in the well, the main one included; those with the same V gene, J gene and CDR3 count as one. More than one means the well holds other clones or artefacts.",
 	frameshift: "\"yes\" when MiXCR finds the consensus out of frame between FR1 and FR4, \"no\" when in frame. Empty when MiXCR's alignment does not cover FR1 to FR4, or reads another part of the consensus than the domain.",
 	filesMerged: "Files of this well (and chain, when the file names give one). Their reads are pooled into one set of consensus sequences.",
 	consensusLength: "Length of the consensus. It starts at the V gene.",
@@ -54,6 +54,12 @@ SIDE := {
 	vGene: SEQUENCE.vGene,
 	dGene: SEQUENCE.dGene,
 	jGene: SEQUENCE.jGene
+}
+
+// A many-reads side of a pair or a clone, where it differs from SIDE.
+CONSENSUS_SIDE := {
+	meanQuality: SEQUENCE.consensusQuality,
+	length: SEQUENCE.consensusLength
 }
 
 // Keyed by the Clones table's column name. The Clone Id goes without one.
@@ -104,5 +110,6 @@ export {
 	SEQUENCE: SEQUENCE,
 	PAIR: PAIR,
 	CLONE: CLONE,
+	CONSENSUS_SIDE: CONSENSUS_SIDE,
 	describe: describe
 }
