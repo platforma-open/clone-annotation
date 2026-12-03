@@ -285,6 +285,7 @@ function doImport() {
   <PlFileDialog
     v-model="draft.filePickerOpen"
     :multi="true"
+    :allow-folders="true"
     :extensions="ALL_EXTENSIONS"
     title="Select files to import"
     @import:files="(e) => addFiles(e.files)"

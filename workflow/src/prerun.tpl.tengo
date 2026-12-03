@@ -44,7 +44,7 @@ wf.body(func(args) {
 			run.addFile("fasta/" + fmt.sprintf("f%05d", i), imp.file)
 		}
 		outputs.fastaFileImports = fastaImports
-		result := run.saveFileContent("headers.json").inMediumQueue().run()
+		result := run.saveFileContent("headers.json").resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).run()
 		outputs.fastaFileHeaders = result.getFileContent("headers.json")
 	}
 

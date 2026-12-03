@@ -194,7 +194,7 @@ wf.body(func(args) {
 			saveFile("anarci_H.csv").
 			saveFile("anarci_KL.csv").
 			printErrStreamToStdout().
-			inMediumQueue().
+			resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
 			run()
 
 		// Whether pairing applies at all is the scientist's declaration: a
@@ -238,12 +238,15 @@ wf.body(func(args) {
 			saveFile("plates.tsv").
 			saveFile("wells.tsv").
 			printErrStreamToStdout().
-			inMediumQueue()
+			resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } })
 
 		if isAminoAcid {
 			annotated.arg("--amino-acid")
 		} else {
-			mixcrSw := assets.importSoftware("@platforma-open/milaboratories.software-mixcr:main")
+			// The `main` entrypoint sizes the heap from free machine memory and ignores the
+			// ram grant. This one sets -Xmx to min(0.85 x grant, grant - 3500 MiB), so a
+			// MiXCR grant below ~4 GiB leaves no heap.
+			mixcrSw := assets.importSoftware("@platforma-open/milaboratories.software-mixcr:memory-from-limits")
 			trimSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:trim")
 
 			// Two MiXCR aligns, because no single one gives both the V(D)J and the constant.
@@ -266,7 +269,7 @@ wf.body(func(args) {
 				arg("--out").arg("trimmed.fasta").
 				saveFile("trimmed.fasta").
 				printErrStreamToStdout().
-				inMediumQueue().
+				resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
 				run()
 
 			mixcrAlign := func(input, boundary, output) {
@@ -300,7 +303,7 @@ wf.body(func(args) {
 					arg(output).
 					saveFile(output).
 					printErrStreamToStdout().
-					inMediumQueue().
+					resources({ queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } }).
 					run()
 			}
 
@@ -328,7 +331,7 @@ wf.body(func(args) {
 				arg("constant.tsv").
 				saveFile("constant.tsv").
 				printErrStreamToStdout().
-				inMediumQueue().
+				resources({ queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } }).
 				run()
 
 			// annotate.py reads these columns by header name, not by position, so the
@@ -385,7 +388,7 @@ wf.body(func(args) {
 				arg("alignments.tsv").
 				saveFile("alignments.tsv").
 				printErrStreamToStdout().
-				inMediumQueue().
+				resources({ queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } }).
 				run()
 
 			annotated.

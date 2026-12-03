@@ -9,16 +9,16 @@ packages:
 catalog:
   ag-grid-enterprise: ~34.1.2
   ag-grid-vue3: ~34.1.2
-  "@platforma-sdk/model": 1.87.0
-  "@platforma-sdk/ui-vue": 1.87.0
-  "@platforma-sdk/workflow-tengo": 6.20.0
-  "@platforma-sdk/test": 1.87.1
-  "@platforma-sdk/block-kind": 1.1.0
-  "@platforma-sdk/block-tools": 2.17.4
-  "@platforma-sdk/tengo-builder": 4.1.17
-  "@platforma-sdk/package-builder": 3.16.2
-  "@milaboratories/ts-builder": 1.7.3
-  "@milaboratories/ts-configs": 1.4.0
+  "@platforma-sdk/model": 1.95.0
+  "@platforma-sdk/ui-vue": 1.95.0
+  "@platforma-sdk/workflow-tengo": 6.25.0
+  "@platforma-sdk/test": 1.95.0
+  "@platforma-sdk/block-kind": 1.1.1
+  "@platforma-sdk/block-tools": 2.22.4
+  "@platforma-sdk/tengo-builder": 4.1.32
+  "@platforma-sdk/package-builder": 3.18.1
+  "@milaboratories/ts-builder": 1.8.0
+  "@milaboratories/ts-configs": 1.4.1
   turbo: ~2.11.10
   shx: ~0.4.0
   "@changesets/cli": ~2.29.8
@@ -29,12 +29,13 @@ catalog:
   "@platforma-open/milaboratories.software-anarci": 1.0.1
   "@platforma-open/milaboratories.software-mixcr": 4.7.0-406-develop
   vue: 3.5.44
-  "@milaboratories/helpers": 1.14.6
+  "@milaboratories/helpers": 1.14.7
   "@milaboratories/graph-maker": 1.9.0
-  "@milaboratories/sequence-viewer": 0.3.0
+  "@milaboratories/sequence-viewer": 0.4.2
+  cross-env: ~10.1.0
 overrides:
-  "@platforma-sdk/model": 1.87.0
-  "@platforma-sdk/ui-vue": 1.87.0
+  "@platforma-sdk/model": 1.95.0
+  "@platforma-sdk/ui-vue": 1.95.0
 minimumReleaseAgeExclude:
   - "@milaboratories/*"
   - "@platforma-sdk/*"
@@ -78,6 +79,7 @@ minimumReleaseAgeExclude:
   - bare-url@2.5.6
   - electron-to-chromium@1.5.476
   - rollup@4.67.5
+  - "@milaboratories-poc/*"
 allowBuilds:
   "@milaboratories/tengo-tester": false
   "@platforma-open/milaboratories.software-mixcr": false
