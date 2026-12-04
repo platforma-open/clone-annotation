@@ -5,13 +5,9 @@ assets := import("@platforma-sdk/workflow-tengo:assets")
 f := exec.formula
 
 // The fewest reads a consensus is built from (KCA's minRecordsPerConsensus). The same
-// value sets which clusters the split assembles, which count in a rescue tie and which
-// are dissolved after the rescue.
-MIN_READS := 3
-
-// The fewest reads a side's call needs; a main consensus with fewer fails with "Few
-// reads in main consensus".
-MIN_CALL_READS := 5
+// value sets which clusters the split assembles, which count in a rescue tie, which are
+// dissolved after the rescue, and the fewest reads a call needs.
+MIN_READS := 5
 
 // KCA (mitool's consensus assembler) settings per input form, as -O overrides.
 // Nanopore: a wide band and a cheap gap for indel-heavy reads, a k-mer seed that
@@ -98,7 +94,7 @@ CALL_SETTINGS := {
 	fastqOnt: {
 		minCallShare: 0.5,
 		maxSecondRatio: 0.5,
-		minCallReads: MIN_CALL_READS,
+		minCallReads: MIN_READS,
 		frameCdr3Shift: 3,
 		frameJGap: 100,
 		pairMinWellShare: 0.1,

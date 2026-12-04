@@ -97,7 +97,8 @@ const columnDefs: ColDef<Row>[] = [
     flex: 1,
     minWidth: 75,
     type: "numericColumn",
-    headerTooltip: "The entry's reads out of the counted reads of its heavy or light chain (kappa and lambda together)",
+    headerTooltip:
+      "The entry's reads out of the counted reads of its heavy or light chain (kappa and lambda together)",
     valueFormatter: (p) =>
       p.value === null || p.value === undefined ? "" : `${Math.round(p.value * 100)}%`,
   },
