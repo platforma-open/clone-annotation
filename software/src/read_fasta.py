@@ -272,8 +272,8 @@ def has_second_record(path, fastq=False):
 def check_multi_record(files_dir, names_path, fastq=False):
     """The first staged file holding more than one record, by the name it was
     passed under, or null. Stops at the first such file; the rest are not read.
-    The result also names every file it was given, so it can be matched to the
-    files it was made for."""
+    The result also names every file it was given and whether it read them as
+    FASTQ, so it can be matched to the files and format it was made for."""
     files = pathlib.Path(files_dir)
     names = json.loads(pathlib.Path(names_path).read_text())
     found = None
@@ -288,7 +288,7 @@ def check_multi_record(files_dir, names_path, fastq=False):
         if multi:
             found = name
             break
-    result = {"file": found, "checked": names}
+    result = {"file": found, "checked": names, "fastq": fastq}
     pathlib.Path("record_check.json").write_text(json.dumps(result))
     return 0
 

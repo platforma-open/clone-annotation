@@ -616,11 +616,12 @@ def test_pools_without_a_chain_or_a_consensus_get_no_declared_side():
     assert sides_of(("H", "P1|A1", [], {}), ("", "P1|A2", [("IGH", 50)], {"heavy": 50})) == {}
 
 
-# The arguments the workflow passes (reader-fastq-ont.lib.tengo, consensus-clusters.tpl.tengo).
+# The arguments the workflow passes (reader-fastq-ont.lib.tengo, consensus-clusters.tpl.tengo),
+# with SPLIT_SETTINGS and MIN_READS of consensus.lib.tengo.
 SPLIT_ARGS = ["--distance-floor", "3", "--distance-share", "0.15", "--count-test-quality", "7",
               "--background-substitution", "0.001", "--background-indel", "0.00001",
               "--count-test-power", "0.001", "--homopolymer-min", "4", "--fold-under", "3",
-              "--dissolve-under", "3", "--min-reads", "3", "--tie-min-reads", "3",
+              "--dissolve-under", "5", "--min-reads", "5", "--tie-min-reads", "5",
               "--min-read-quality", "10", "--plan", "plan.json", "--cut-at-v"]
 CONTRACT_ARGS = ["--min-share", "0.03", "--min-side-reads", "10", "--min-side-share", "0.1"]
 
@@ -667,9 +668,9 @@ def write_read_set(directory):
             files[file_id].append((oriented, quality, row))
 
     # Well A1: one heavy clone over both files, the second file on the other strand.
-    add("f1", "IGH", "X", n=60)
-    add("f2", "IGH", "X", n=40, reverse=True)
-    add("f1", "IGH", "Y", n=3)                              # under 3 % of the heavy reads
+    add("f1", "IGH", "X", n=110)
+    add("f2", "IGH", "X", n=60, reverse=True)
+    add("f1", "IGH", "Y", n=5)                              # under 3 % of the heavy reads
     add("f1", "IGH", "X", n=5, called="")                   # rescued
     add("f2", "IGH", "X", n=2, called=cdr3s["X"][:9])       # too short a CDR3: rescued
     add("f1", "IGH", n=2, called="")                        # no CDR3 group in the read
@@ -689,7 +690,7 @@ def write_read_set(directory):
     add("f3", "IGH", "X", n=5)
     add("f3", "IGH", "X", aligned=False)
     add("f4", "IGH", "X", n=30)
-    add("f4", "IGK", "K", n=4)
+    add("f4", "IGK", "K", n=5)
 
     directory = pathlib.Path(directory)
     (directory / "files").mkdir()
@@ -720,14 +721,13 @@ def write_read_set(directory):
 
 def write_fake_consensuses():
     """mitool's part: one consensus per assembled cluster, from its first read, built
-    from all of its reads but one (all of them for 3 reads)."""
+    from all of its reads but one."""
     split = json.loads(pathlib.Path("split.json").read_text())
     records = []
     for cluster_id, cluster in sorted(split["clusters"].items()):
         if cluster["assembled"]:
             bases = pathlib.Path(mr.CLUSTER_FILE % cluster_id).read_text().splitlines()[1]
-            weight = cluster["reads"] - 1 if cluster["reads"] > 3 else cluster["reads"]
-            records.append((cluster_id, str(weight), bases))
+            records.append((cluster_id, str(cluster["reads"] - 1), bases))
     write_consensuses("consensus.fastq", records)
 
 
@@ -746,7 +746,7 @@ def test_every_files_reads_are_used_or_dropped_for_one_reason(tmp_path, monkeypa
     split = json.loads((tmp_path / "split.json").read_text())
     report = json.loads((tmp_path / "report.json").read_text())
 
-    reads = {"f1": 97, "f2": 51, "f3": 36, "f4": 34}
+    reads = {"f1": 149, "f2": 71, "f3": 36, "f4": 35}
     for file_id, counts in split["files"].items():
         assert counts["reads"] == reads[file_id]
         assert counts["counted"] + sum(counts["dropped"].values()) == counts["reads"], file_id
@@ -758,14 +758,14 @@ def test_every_files_reads_are_used_or_dropped_for_one_reason(tmp_path, monkeypa
     # The pooled well's left-out reads go to the file with the larger share of the cluster.
     assert {f: row["dropped"] for f, row in rows.items()} == {
         "f1": {mr.LOW_QUALITY: 3, mr.NO_MATCH: 2, mr.CHAINS_DIFFER: 1, mr.NOT_ALIGNED: 1,
-               mr.TOO_FEW: 2, mr.LEFT_OUT: 2, UNDER_BAR: 3},
+               mr.TOO_FEW: 2, mr.LEFT_OUT: 3, UNDER_BAR: 4},
         "f2": {mr.NO_V: 2, mr.NO_J: 2, mr.NO_STRAND: 1, mr.TIE: 1, mr.SMALL_CLUSTER: 2},
         "f3": {mr.NOT_ALIGNED: 1, mr.LEFT_OUT: 2},
         "f4": {mr.LEFT_OUT: 2},
     }
     # Used reads add up to the reads of the kept consensuses.
     kept = sum(c["readSupport"] for s in report["sequences"] for c in s.get("candidates", []))
-    assert sum(row["counted"] for row in rows.values()) == kept == 191
+    assert sum(row["counted"] for row in rows.values()) == kept == 262
 
     assert [(s["id"], s["side"]) for s in report["sequences"]] == [
         ("s00000.h", "heavy"), ("s00000.l", "light"), ("s00001", "light"), ("s00002", "heavy")]

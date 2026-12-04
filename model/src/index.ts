@@ -135,12 +135,17 @@ export function recordCheckSample(data: RecordCheckData): ImportFileHandle[] {
     .map((f) => f.handle);
 }
 
-/** The key of the record check the selected files need: the files it reads, in order.
- * A check's result counts only for the files it names. Undefined when the selected
- * files need no check. */
+/** A record check's key: the files it reads, in order, and whether it reads them as
+ * FASTQ. */
+export function recordCheckKey(files: readonly string[], fastq: boolean): string {
+  return JSON.stringify({ fastq, files });
+}
+
+/** The key of the record check the selected files need. A check's result counts only
+ * for the files and format it names. Undefined when the selected files need no check. */
 export function recordCheckKeyFor(data: RecordCheckData): string | undefined {
   const files = recordCheckSample(data);
-  return files.length > 0 ? JSON.stringify(files) : undefined;
+  return files.length > 0 ? recordCheckKey(files, data.form === "fastqNt") : undefined;
 }
 
 /** Whether Run waits for the record check: the selected files need one and no result
@@ -917,17 +922,16 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     { isActive: true },
   )
 
-  /** The record check of a "One sequence per file" set: the key of the files it read
-   * and the name of the first one holding more than one record, if any. Undefined
-   * while the first check runs; during a later one, the earlier result. */
+  /** The record check of a "One sequence per file" set: the key of the files and format
+   * it read and the name of the first file holding more than one record, if any.
+   * Undefined while the first check runs; during a later one, the earlier result. */
   .output("recordCheck", (ctx) => {
     const result = ctx.prerun
       ?.resolve({ field: "recordCheck", allowPermanentAbsence: true })
-      ?.getDataAsJsonOrUndefined<{ file: string | null; checked: string[] }>();
+      ?.getDataAsJsonOrUndefined<{ file: string | null; checked: string[]; fastq: boolean }>();
     if (result === undefined) return undefined;
     return {
-      // Same key as recordCheckKeyFor: the checked files, in order.
-      key: JSON.stringify(result.checked),
+      key: recordCheckKey(result.checked, result.fastq),
       file: result.file
         ? basename(getFilePathFromHandle(result.file as ImportFileHandle))
         : undefined,
