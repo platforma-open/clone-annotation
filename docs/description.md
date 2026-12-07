@@ -58,6 +58,13 @@ wells disagree on a reading is flagged. Collapse is exact identity only — loos
 A standard V(D)J sequence set, in the vocabulary every other block already reads, so `Sequence
 Browser`, `Sequence Properties` and the rest consume it with no special handling.
 
+The same chains can be downloaded as an [AIRR Rearrangement](https://docs.airr-community.org/en/stable/datarep/rearrangements.html)
+file with **Export AIRR** on the Results page, for tools outside the platform. It holds the clones
+table: one row per clone and chain, in the same order. Each row is named by the clone label and the locus, for example `C-ABCDE|IGH`, and carries the
+clone label as `cell_id`, so readers that pair chains by cell pair the clone's heavy and light.
+The row also lists the clone's wells, their count, the mean read quality and every measurement
+from the sheet, with the same value the clones table shows.
+
 Trace reading, merging and alignment use Tracy, part of
 [GEAR Genomics](https://www.gear-genomics.com/) and developed at EMBL. Please cite:
 
