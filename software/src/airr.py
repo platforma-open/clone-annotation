@@ -43,6 +43,7 @@ NO_D_LOCI = {"IGK", "IGL", "TRA", "TRG"}
 
 # The block marks a germline position no gene templates with "."; AIRR germlines carry N.
 GERMLINE_GAP = "."
+ALIGNMENT_GAP = "-"
 
 
 def flag(value) -> str:
@@ -113,6 +114,63 @@ def gene_alignment(alignment, germline_size: Optional[int], read_offset: int,
     }
 
 
+def aligned_pair(strand: str, domain_offset: int, domain_length: int, read_offset: int,
+                 alignments: List[tuple]) -> Optional[Tuple[str, str]]:
+    """`sequence_alignment` and `germline_alignment` over the domain, column by column.
+
+    A germline base the read lacks is a `-` column in the sequence, a read base no germline
+    templates is a `-` column in the germline, and a base no gene covers (the junction's
+    added bases) is N in the germline. The deleted bases come from the alignment's own `D`
+    mutations, which carry the germline base. `alignments` are parsed as in
+    `gene_alignment`, read coordinates offset by `read_offset` on `strand`. None when no
+    alignment walks cleanly.
+    """
+    germline: Dict[int, str] = {}
+    deleted: Dict[int, List[str]] = {}
+    for g0, g1, r0, r1, muts in alignments:
+        subs, dels, ins = {}, {}, {}
+        for kind, pos, germ, _read in muts:
+            if kind == "S":
+                subs[pos] = germ
+            elif kind == "D":
+                dels[pos] = germ
+            elif kind == "I":
+                ins[pos] = ins.get(pos, 0) + 1
+        g, r = g0, r0
+        columns: Dict[int, str] = {}
+        gaps: Dict[int, List[str]] = {}
+        while g < g1:
+            q = read_offset + r
+            if ins.get(g, 0) > 0:
+                ins[g] -= 1
+                columns[q] = ALIGNMENT_GAP
+                r += 1
+            elif g in dels:
+                gaps.setdefault(q, []).append(dels[g] or "N")
+                g += 1
+            else:
+                if not 0 <= q < len(strand):
+                    break
+                columns[q] = subs.get(g) or strand[q]
+                g += 1
+                r += 1
+        if r != r1:
+            continue
+        germline.update(columns)
+        deleted.update(gaps)
+    if not germline:
+        return None
+    sequence_out, germline_out = [], []
+    for q in range(domain_offset, domain_offset + domain_length):
+        if q != domain_offset:
+            for base in deleted.get(q, []):
+                sequence_out.append(ALIGNMENT_GAP)
+                germline_out.append(base)
+        sequence_out.append(strand[q])
+        germline_out.append(germline.get(q, "N"))
+    return "".join(sequence_out), "".join(germline_out)
+
+
 def _compress(ops: List[str]) -> str:
     out, run, last = [], 0, None
     for op in ops + [None]:
@@ -143,8 +201,7 @@ def row(record: Dict[str, object]) -> Dict[str, object]:
 
     The record carries `id`, `nucleotide` (the consensus as read, "" for an amino-acid
     set), `strand` (the strand the domain was numbered on), `revComp`, the entry's
-    `nt`/`aa` regions and gene calls, `junctionNt`/`junctionAa`, `germlineNt`/
-    `germlineAa`, `read` (what MiXCR aligned) and `alignments` (gene letter to
+    `nt`/`aa` regions and gene calls, `junctionNt`/`junctionAa`, `germlineAa`, `read` (what MiXCR aligned) and `alignments` (gene letter to
     `(parsed alignment, germline size)`), plus the identity fields. `lightSide` marks the
     light chain of a pair, which has no D even when its locus is unresolved.
     """
@@ -179,10 +236,6 @@ def row(record: Dict[str, object]) -> Dict[str, object]:
         out["junction_length"] = len(out["junction"])
     if out["junction_aa"]:
         out["junction_aa_length"] = len(out["junction_aa"])
-    germline = record.get("germlineNt", "")
-    if germline and len(germline) == len(domain):
-        out["germline_alignment"] = germline.replace(GERMLINE_GAP, "N")
-        out["germline_alignment_aa"] = (record.get("germlineAa") or "").replace(GERMLINE_GAP, "X")
     for region, name in REGION_FIELDS:
         out[name] = nt.get(region, "")
         out["%s_aa" % name] = aa.get(region, "")
@@ -195,6 +248,18 @@ def row(record: Dict[str, object]) -> Dict[str, object]:
 
     read = record.get("read") or ""
     read_offset = strand.find(read) if strand and read else -1
+    if read_offset >= 0 and domain_offset >= 0:
+        found = [a[0] for gene, a in (record.get("alignments") or {}).items()
+                 if a and a[0] is not None and not (gene == "D" and no_d)]
+        pair = aligned_pair(strand, domain_offset, len(domain), read_offset, found)
+        if pair:
+            out["sequence_alignment"], out["germline_alignment"] = pair
+            germline_aa = record.get("germlineAa") or ""
+            # One amino acid per codon holds only while no gap shifts that string's frame.
+            if ALIGNMENT_GAP in pair[0]:
+                out["sequence_alignment_aa"] = ""
+            if ALIGNMENT_GAP not in pair[1] and len(germline_aa) * 3 == len(domain):
+                out["germline_alignment_aa"] = germline_aa.replace(GERMLINE_GAP, "X")
     if read_offset >= 0:
         for gene in GENES:
             if gene == "d" and no_d:
