@@ -82,6 +82,27 @@ def test_an_alignment_whose_mutations_do_not_add_up_is_dropped():
     check("no cigar", airr.gene_alignment((0, 10, 0, 11, []), 10, 0, 20), None)
 
 
+def test_a_deletion_is_a_gap_in_the_sequence_alignment():
+    # Germline AAATCCCGGGTTT; the read lacks the T at germline 3.
+    read = "AAACCCGGGTTT"
+    pair = airr.aligned_pair(read, 0, len(read), 0, [(0, 13, 0, 12, [("D", 3, "T", "")])])
+    check("the deleted base shows in both strings", pair, ("AAA-CCCGGGTTT", "AAATCCCGGGTTT"))
+
+
+def test_an_insertion_is_a_gap_in_the_germline_alignment():
+    # Germline AAACCCGGGTTT; the read carries an extra A before germline 6.
+    read = "AAACCCAGGGTTT"
+    pair = airr.aligned_pair(read, 0, len(read), 0, [(0, 12, 0, 13, [("I", 6, "", "A")])])
+    check("the inserted base has no germline", pair, (read, "AAACCC-GGGTTT"))
+
+
+def test_bases_no_gene_covers_are_n_in_the_germline():
+    read = "AAACCCGGGTTT"
+    pair = airr.aligned_pair(read, 0, len(read), 0,
+                             [(0, 3, 0, 3, []), (2, 5, 9, 12, [("S", 3, "A", "T")])])
+    check("v, n bases, j with a substitution", pair, (read, "AAANNNNNNTAT"))
+
+
 def test_an_unknown_germline_size_leaves_no_trailing_n():
     placed = airr.gene_alignment((5, 10, 0, 5, []), None, 0, 5)
     check("cigar", placed["cigar"], "5N5M")
@@ -261,6 +282,14 @@ def test_the_export_writes_the_clones_table_rows():
     check("v identity", a1["v_identity"], str(round(299 / 300, 4)))
     check("j cigar", a1["j_cigar"], "340S8N22M1I19M%dS" % (len(READ) - 382))
     check("no d alignment, no d cigar", a1["d_cigar"], "")
+    inserted = 340 + 22 - len(FLANK5)
+    check("both alignments have the domain's length",
+          (len(a1["sequence_alignment"]), len(a1["germline_alignment"])),
+          (len(DOMAIN), len(DOMAIN)))
+    check("the j insertion is a gap in the germline", a1["germline_alignment"][inserted], "-")
+    check("the junction's added bases are n", a1["germline_alignment"][330], "N")
+    check("a germline with a gap has no amino-acid alignment",
+          (a1["sequence_alignment_aa"] != "", a1["germline_alignment_aa"]), (True, ""))
     entries = json.load(open(os.path.join(work, "a.json")))["annotations"]
     check("the junction stays out of annotation.json",
           [k for e in entries for k in ("junctionAa", "junctionNt") if k in e], [])

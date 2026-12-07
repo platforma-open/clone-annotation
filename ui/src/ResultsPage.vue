@@ -65,24 +65,45 @@ type SaveFilePicker = (options: {
 }>;
 
 const exportingAirr = ref(false);
+const AIRR_FILE_NAME = "clone-annotation-airr.tsv";
+
+/** Saves through the browser's own download when the save dialog API is missing. */
+function downloadAirr(content: Uint8Array) {
+  const url = URL.createObjectURL(
+    new Blob([content as Uint8Array<ArrayBuffer>], { type: "text/tab-separated-values" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = AIRR_FILE_NAME;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 
 async function exportAirr() {
   const file = app.model.outputs.airrFile;
   if (!file) return;
-  const pick = (window as unknown as { showSaveFilePicker: SaveFilePicker }).showSaveFilePicker;
+  const pick = (window as unknown as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
   let target;
-  try {
-    target = await pick({
-      suggestedName: "clone-annotation-airr.tsv",
-      types: [{ description: "AIRR TSV files", accept: { "text/tab-separated-values": [".tsv"] } }],
-    });
-  } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError") return;
-    throw e;
+  if (pick) {
+    try {
+      target = await pick({
+        suggestedName: AIRR_FILE_NAME,
+        types: [
+          { description: "AIRR TSV files", accept: { "text/tab-separated-values": [".tsv"] } },
+        ],
+      });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      throw e;
+    }
   }
   exportingAirr.value = true;
   try {
     const content = await getRawPlatformaInstance().blobDriver.getContent(file.handle);
+    if (!target) {
+      downloadAirr(content);
+      return;
+    }
     const writable = await target.createWritable();
     await writable.write(content);
     await writable.close();
