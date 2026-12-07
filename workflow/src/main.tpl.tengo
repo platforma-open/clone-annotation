@@ -225,6 +225,7 @@ wf.body(func(args) {
 			arg("--out_trace_reads_tsv").arg("trace_reads.tsv").
 			arg("--out_plates_tsv").arg("plates.tsv").
 			arg("--out_wells_tsv").arg("wells.tsv").
+			arg("--out_airr_tsv").arg("airr.tsv").
 			arg("--out_sides").arg("sides.json").
 			arg("--out_pairing").arg("pairing.json").
 			saveFileContent("annotation.json").
@@ -237,6 +238,7 @@ wf.body(func(args) {
 			saveFileContent("trace_reads.tsv").
 			saveFile("plates.tsv").
 			saveFile("wells.tsv").
+			saveFile("airr.tsv").
 			printErrStreamToStdout().
 			resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } })
 
@@ -415,6 +417,7 @@ wf.body(func(args) {
 		annotatedRun := annotated.run()
 
 		outputs.annotation = annotatedRun.getFileContent("annotation.json")
+		outputs.airr = file.exportFile(annotatedRun.getFile("airr.tsv"))
 
 		// The same rows as p-columns, so the page can use the platform's table
 		// with its filtering, sorting and column chooser.

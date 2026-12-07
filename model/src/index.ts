@@ -20,12 +20,13 @@ import {
   createPlSelectionModel,
   DataModelBuilder,
   getFilePathFromHandle,
+  getRawPlatformaInstance,
 } from "@platforma-sdk/model";
 
 // The UI depends on this package, not on the SDK directly, so what it needs from
 // the SDK travels through here.
 export type { AxisId, ImportFileHandle, PlSelectionModel, PTableKey };
-export { createPlSelectionModel, getFilePathFromHandle };
+export { createPlSelectionModel, getFilePathFromHandle, getRawPlatformaInstance };
 export * from "./path_pattern";
 export type {
   InputForm,
@@ -881,6 +882,14 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
   /** Regions from ANARCI and germline from MiXCR, joined onto each sequence. */
   .output("annotation", (ctx) =>
     ctx.outputs?.resolve(ANNOTATION)?.getDataAsJsonOrUndefined<AnnotationReport>(),
+  )
+
+  // The AIRR Rearrangement file of the exported clones, for the download button. A
+  // project last run before the export existed has no `airr`, so its absence is normal.
+  .output("airrFile", (ctx) =>
+    ctx.outputs
+      ?.resolve({ field: "airr", assertFieldType: "Input", allowPermanentAbsence: true })
+      ?.getRemoteFileHandle(),
   )
 
   // A project exported as a template and re-applied comes back with the settings

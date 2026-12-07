@@ -20,7 +20,9 @@ import pathlib
 import re
 import sys
 
+import airr
 from regions import (
+    CONSERVED,
     FEATURES,
     BUCKET_TABLE,
     BUCKETS,
@@ -31,6 +33,7 @@ from regions import (
     STATUS_FAILED,
     WHOLE,
     build_regions,
+    junction,
     position_columns,
 )
 
@@ -487,6 +490,15 @@ def parse_alignment(value):
     muts = [(m.group(1), int(m.group(3)), m.group(2).upper(), m.group(4).upper())
             for m in _MUT_RE.finditer(parts[5])]
     return (g0, g1, r0, r1, muts)
+
+
+def alignment_germline_size(value):
+    """The germline length a compact alignment was made against, or None."""
+    parts = (value or "").split("|")
+    try:
+        return int(parts[2]) if len(parts) >= 6 else None
+    except ValueError:
+        return None
 
 
 def _walk_alignment(read_len, alignment):
@@ -1376,6 +1388,16 @@ def best_verdict(members, by_well):
     return best["verdict"], best["reason"]
 
 
+def measured(members, prop, name_identity=False):
+    """A clone's readings of one property, each with the well it was read in."""
+    seen = []
+    for m in members:
+        v = property_value(prop["values"], m["plate"], m["well"])
+        if v is not None and v != "":
+            seen.append((well_name(m, name_identity), v))
+    return seen
+
+
 def write_clones(path, annotations, sequences, properties, counts=None, accepted=None,
                    verdicts=(), name_identity=False, amino_acid=False):
     """One row per distinct clone, with every well it was seen in.
@@ -1409,11 +1431,7 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
             for i, prop in enumerate(properties):
                 # Each value keeps its well, so a well nobody measured shows by
                 # its absence rather than shifting the others.
-                seen = []
-                for m in members:
-                    v = property_value(prop["values"], m["plate"], m["well"])
-                    if v is not None and v != "":
-                        seen.append((well_name(m, name_identity), v))
+                seen = measured(members, prop, name_identity)
                 values = [v for _, v in seen]
                 # R15: six wells reading differently is a result in itself, and
                 # one summarised number hides it. A clone whose wells agree
@@ -1425,6 +1443,53 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
                 if prop.get("type") in ("Long", "Double"):
                     row += [summary[s] if summary else "" for s in ("min", "median", "max", "mean")]
             writer.writerow(row)
+
+
+def write_airr(path, annotations, sequences, properties, inputs, accepted=None,
+               name_identity=False, amino_acid=False):
+    """The clones table as AIRR Rearrangement rows, one per clone and chain.
+
+    The rows follow the clones table: the same clones, in the same order, with the
+    chains of the clone's first well. A row is named by the clone label and the locus,
+    since the heavy and light rows of one clone share the label. `cell_id` is the
+    label too: after collapse a clone is not one well, and readers that pair chains
+    by cell then pair the clone's heavy and light.
+    """
+    by_id = {m["id"]: m for m in sequences}
+    groups = clones_by_key(annotations, accepted, amino_acid)
+    keys = {id(g): clone_key(g[0], amino_acid) for g in groups.values()}
+    labels = clone_labels(keys.values())
+
+    def rows():
+        for members in sorted(groups.values(), key=lambda g: -len(g)):
+            first = members[0]
+            label = labels[keys[id(members)]]
+            for side in ("heavy", "light"):
+                entry = first.get(side)
+                if not entry:
+                    continue
+                record = dict(entry)
+                record.update(inputs.get(sequence_key(entry), {}))
+                if amino_acid:
+                    record.update(nucleotide="", strand="", read="", alignments={})
+                locus = detected_chain(entry)
+                record.update(
+                    id="%s|%s" % (label, locus if locus in airr.LOCI else side),
+                    locus=locus,
+                    lightSide=side == "light",
+                    cellId=label,
+                    wells=", ".join(well_name(m, name_identity) for m in members),
+                    wellCount=len(members),
+                    meanQuality=by_id.get(entry["id"], {}).get("meanQuality", ""),
+                )
+                row = airr.row(record)
+                row["properties"] = [
+                    primary_value([v for _, v in measured(members, p, name_identity)],
+                                  p.get("type"))
+                    for p in properties]
+                yield row
+
+    return airr.write(path, rows(), [p["name"] for p in properties])
 
 
 def chain_reasons(entry):
@@ -1711,6 +1776,8 @@ def main(argv=None):
                    help="One row per well of every plate, for the plate map")
     p.add_argument("--out_plates_tsv", required=False,
                    help="One row per plate: how its wells came out")
+    p.add_argument("--out_airr_tsv", required=False,
+                   help="The exported sequences as an AIRR Rearrangement TSV")
     p.add_argument("--out_sides", required=False,
                    help="The clone sides the set has sequences for, as a JSON list")
     p.add_argument("--out_pairing", required=False,
@@ -1742,6 +1809,29 @@ def main(argv=None):
     peaks = json.loads(pathlib.Path(args.peaks).read_text()) if args.peaks else {}
 
     annotations, not_numbered, not_aligned = [], [], []
+    # What the AIRR export needs beyond the entry, by sequence key: the consensus, the
+    # strand it was numbered on, the junction, and MiXCR's read and alignments. Kept out
+    # of the entry because the entry is written to annotation.json, which the UI loads whole.
+    airr_inputs = {}
+
+    def remember(entry, nucleotide, mixcr_id):
+        hit = aligned.get(mixcr_id) or {}
+        frame = entry.get("frame")
+        reverse = bool(nucleotide) and frame is not None and frame >= 3
+        airr_inputs[sequence_key(entry)] = {
+            "nucleotide": nucleotide or "",
+            "strand": reverse_complement(nucleotide) if reverse else (nucleotide or ""),
+            "revComp": reverse,
+            "junctionAa": entry.pop("junctionAa", ""),
+            "junctionNt": entry.pop("junctionNt", ""),
+            "read": (hit.get("readSequence", "") or "").split(",")[0],
+            "alignments": {
+                gene: (parse_alignment(value), alignment_germline_size(value))
+                for gene, value in (
+                    (g, (hit.get("%sAlignment" % g.lower(), "") or "").split(",")[0])
+                    for g in ("V", "D", "J"))
+            },
+        }
     def fill_domain(entry, pick, nucleotide, sequence):
         """One variable domain's regions, translation and QC, onto `entry`."""
         bucket, frame, (labels, residues, _s, start, chain_type), _sc = pick
@@ -1757,6 +1847,18 @@ def main(argv=None):
             start,
         )
         entry["aa"] = amino
+        if args.scheme in CONSERVED:
+            junction_aa, junction_nt = junction(
+                labels,
+                residues,
+                CONSERVED[args.scheme][BUCKET_TABLE[bucket]],
+                codon_reader(nucleotide, frame) if nucleotide else None,
+                start,
+            )
+            if junction_aa:
+                entry["junctionAa"] = junction_aa
+            if junction_nt:
+                entry["junctionNt"] = junction_nt
         if nucleotide:
             entry["nt"] = bases
             # How much read sits outside the domain, per side, for traceability. A flank
@@ -1896,6 +1998,7 @@ def main(argv=None):
                 own = whole if constant_side(whole) == SIDES.get(pick[0]) else {}
                 join_mixcr(entry, chosen + SCFV_ID_SEP + pick[0], where,
                            sequence.get("source"), constant_hit=own)
+                remember(entry, nucleotide, chosen + SCFV_ID_SEP + pick[0])
                 annotations.append(entry)
         else:
             entry = base_entry(sequence)
@@ -1908,6 +2011,7 @@ def main(argv=None):
                 if sequence.get("source") != "none":
                     not_numbered.append(where.strip())
             join_mixcr(entry, chosen, where, sequence.get("source"))
+            remember(entry, nucleotide, chosen)
             annotations.append(entry)
 
     unpaired, mismatched = pair_up(annotations, args.chains_declared)
@@ -1926,6 +2030,9 @@ def main(argv=None):
         write_clones(args.out_clones_tsv, annotations, sequences, properties, collapse,
                        accepted, verdicts, name_identity=args.name_identity,
                        amino_acid=args.amino_acid)
+    if args.out_airr_tsv:
+        write_airr(args.out_airr_tsv, annotations, sequences, properties, airr_inputs,
+                   accepted, name_identity=args.name_identity, amino_acid=args.amino_acid)
     if args.out_abundance_tsv:
         write_abundance(args.out_abundance_tsv, annotations, accepted, args.amino_acid)
     if args.out_trace_reads_tsv:
