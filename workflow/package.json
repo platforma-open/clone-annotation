@@ -13,6 +13,7 @@
   "dependencies": {
     "@platforma-open/milaboratories.clone-annotation.software": "workspace:*",
     "@platforma-open/milaboratories.software-anarci": "catalog:",
+    "@platforma-open/milaboratories.software-mitool": "catalog:",
     "@platforma-open/milaboratories.software-mixcr": "catalog:",
     "@platforma-open/milaboratories.software-tracy": "catalog:",
     "@platforma-sdk/workflow-tengo": "catalog:"

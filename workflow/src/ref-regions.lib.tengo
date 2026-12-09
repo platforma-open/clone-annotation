@@ -1,0 +1,86 @@
+// The references' region borders. Auto: ANARCI numbers each reference part as it
+// numbers the reads. Manual: the user's region tables. Either way parent.py writes
+// mitool's `--parent-regions` overlay from them.
+
+assets := import("@platforma-sdk/workflow-tengo:assets")
+exec := import("@platforma-sdk/workflow-tengo:exec")
+
+parentSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:parent")
+anarciSw := assets.importSoftware("@platforma-open/milaboratories.software-anarci:main")
+
+// ANARCI on the references. `strict` stops the run, naming the reference, when one
+// cannot be numbered to FR4; without it each failure is reported in regions.json.
+// The result carries regions.json and overlay.json.
+number := func(leads, scheme, strict) {
+	frames := exec.builder().
+		software(parentSw).
+		writeFile("leads.json", leads).
+		arg("reference-frames").
+		arg("--leads").arg("leads.json").
+		arg("--out_frames").arg("ref_frames.fasta").
+		arg("--out_ids").arg("ref_ids.json").
+		saveFile("ref_frames.fasta").
+		saveFile("ref_ids.json").
+		printErrStreamToStdout().
+		inMediumQueue().
+		run()
+
+	// ANARCI writes no file when it numbers nothing, so the placeholders matter.
+	anarci := exec.builder().
+		software(anarciSw).
+		addFile("ref_frames.fasta", frames.getFile("ref_frames.fasta")).
+		arg("-i").arg("ref_frames.fasta").
+		arg("--scheme").arg(scheme).
+		arg("-o").arg("anarci").arg("--csv").
+		writeFile("anarci_H.csv", "Id\n", { writable: true }).
+		writeFile("anarci_KL.csv", "Id\n", { writable: true }).
+		saveFile("anarci_H.csv").
+		saveFile("anarci_KL.csv").
+		printErrStreamToStdout().
+		inMediumQueue().
+		run()
+
+	regions := exec.builder().
+		software(parentSw).
+		writeFile("leads.json", leads).
+		addFile("ref_ids.json", frames.getFile("ref_ids.json")).
+		addFile("anarci_H.csv", anarci.getFile("anarci_H.csv")).
+		addFile("anarci_KL.csv", anarci.getFile("anarci_KL.csv")).
+		arg("regions").
+		arg("--leads").arg("leads.json").
+		arg("--mode").arg("auto").
+		arg("--scheme").arg(scheme).
+		arg("--ids").arg("ref_ids.json").
+		arg("--csv_h").arg("anarci_H.csv").
+		arg("--csv_kl").arg("anarci_KL.csv").
+		arg("--out_report").arg("regions.json").
+		arg("--out_overlay").arg("overlay.json").
+		saveFile("overlay.json").
+		saveFileContent("regions.json").
+		printErrStreamToStdout().
+		inMediumQueue()
+	if strict {
+		regions.arg("--strict")
+	}
+	return regions.run()
+}
+
+// The overlay from the user's region tables, carried in `leads`.
+manual := func(leads) {
+	return exec.builder().
+		software(parentSw).
+		writeFile("leads.json", leads).
+		arg("regions").
+		arg("--leads").arg("leads.json").
+		arg("--mode").arg("manual").
+		arg("--out_overlay").arg("overlay.json").
+		saveFile("overlay.json").
+		printErrStreamToStdout().
+		inMediumQueue().
+		run()
+}
+
+export {
+	number: number,
+	manual: manual
+}

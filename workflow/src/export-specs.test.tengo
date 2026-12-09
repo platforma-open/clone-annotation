@@ -334,3 +334,55 @@ TestAHeavyOnlySetExportsNoLightChain := func() {
 		}
 	}
 }
+
+// With references, each chain carries the reference call: reference, parent, mutations and counts
+// in both alphabets, and the call status. Without references, none of it.
+TestVariantSettingsCarryTheReferenceCallOnlyWithReferences := func() {
+	plain := exportSpecs.variantSettings("blk", undefined, "imgt", undefined, false, false, "declared")
+	test.isEqual(0, countOf(plain, "pl7.app/repertoire/reference"))
+	s := exportSpecs.variantSettings("blk", undefined, "imgt", undefined, false, false, "declared", true)
+	test.isEqual(len(plain.columns) + 14, len(s.columns))
+	test.isEqual(2, countOf(s, "pl7.app/repertoire/reference"))
+	test.isEqual(4, countOf(s, "pl7.app/repertoire/mutations"))
+	test.isEqual(4, countOf(s, "pl7.app/repertoire/mutationCount"))
+	// Heavy and light are told apart by the chain domain, aa and nt by the alphabet.
+	seen := {}
+	for c in s.columns {
+		if c.spec.name == "pl7.app/repertoire/mutations" {
+			seen[c.spec.domain["pl7.app/vdj/scClonotypeChain"] + "/" + c.spec.domain["pl7.app/alphabet"]] = true
+		}
+	}
+	test.isEqual(4, len(seen))
+}
+
+// The state matrix is keyed by the clone, on the same axis as the exported clones.
+TestStateMatrixIsKeyedByTheCloneAxis := func() {
+	s := exportSpecs.stateMatrixSettings("blk", "construct")
+	clone := exportSpecs.variantSettings("blk", undefined, "imgt", undefined, false, false, "construct").axes[0].spec
+	test.isEqual(clone, s.axes[0].spec)
+	test.isEqual("pl7.app/repertoire/parentId", s.axes[1].spec.name)
+	test.isEqual("aminoacid", s.axes[2].spec.domain["pl7.app/alphabet"])
+	test.isEqual("pl7.app/repertoire/stateMatrix", s.columns[0].spec.name)
+}
+
+// A sub-region a reference names becomes a sequence column of its side, nt and aa,
+// with its name as the feature.
+TestSubRegionsBecomeSequenceColumnsOfTheirSide := func() {
+	subs := [{ side: "heavy", name: "Knottin" }]
+	s := exportSpecs.variantSettings("blk", undefined, "imgt", undefined, false, false, "declared", true, subs)
+	found := []
+	for c in s.columns {
+		if c.spec.domain["pl7.app/vdj/feature"] == "Knottin" {
+			found = append(found, c)
+		}
+	}
+	test.isEqual(2, len(found))
+	columns := {}
+	for c in found {
+		columns[c.column] = true
+		test.isEqual("A", c.spec.domain["pl7.app/vdj/scClonotypeChain"])
+		test.isEqual("pl7.app/vdj/sequence", c.spec.name)
+	}
+	test.isTrue(columns["heavy_sub_Knottin_nt"])
+	test.isTrue(columns["heavy_sub_Knottin_aa"])
+}
