@@ -28,6 +28,7 @@ catalog:
   "@platforma-open/milaboratories.software-tracy": 0.1.0
   "@platforma-open/milaboratories.software-anarci": 1.0.1
   "@platforma-open/milaboratories.software-mixcr": 4.7.0-406-develop
+  "@platforma-open/milaboratories.software-mitool": 2.3.1-177-main
   vue: 3.5.44
   "@milaboratories/helpers": 1.14.7
   "@milaboratories/graph-maker": 1.9.0
@@ -83,6 +84,7 @@ minimumReleaseAgeExclude:
 allowBuilds:
   "@milaboratories/tengo-tester": false
   "@platforma-open/milaboratories.software-mixcr": false
+  "@platforma-open/milaboratories.software-mitool": false
   cpu-features: false
   esbuild: false
   protobufjs: false

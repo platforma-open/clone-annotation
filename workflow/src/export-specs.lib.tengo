@@ -597,6 +597,136 @@ propertyColumns := func(properties) {
 
 // Tengo's `append` takes values, not a spliced array, so each group is folded
 // in one at a time.
+// The call against the reference, per side, under the profiler's names. `field` is the
+// column annotate.py writes after `<side>_parent_`.
+PARENT_COLUMNS := [
+	{ field: "lead", name: "pl7.app/repertoire/reference", type: "String", label: "Reference", visibility: "default" },
+	{ field: "parentId", name: "pl7.app/repertoire/parent", type: "String", label: "Parent", visibility: "optional" },
+	{ field: "aaMutations", name: "pl7.app/repertoire/mutations", type: "String", alphabet: "aminoacid", label: "Mutations vs Reference aa", visibility: "default" },
+	{ field: "aaMutationCount", name: "pl7.app/repertoire/mutationCount", type: "Int", alphabet: "aminoacid", label: "Mutation Count vs Reference aa", visibility: "default" },
+	{ field: "ntMutations", name: "pl7.app/repertoire/mutations", type: "String", alphabet: "nucleotide", label: "Mutations vs Reference nt", visibility: "optional" },
+	{ field: "ntMutationCount", name: "pl7.app/repertoire/mutationCount", type: "Int", alphabet: "nucleotide", label: "Mutation Count vs Reference nt", visibility: "optional" },
+	{ field: "status", name: "pl7.app/repertoire/referenceCallStatus", type: "String", label: "Reference Call", visibility: "optional" }
+]
+
+MUTATIONS_DESCRIPTION := "Changes from the reference, 1-based, colon-separated. Examples: SA42G - A at position 42 changed to G. DT17 - T at position 17 deleted. I5C - C inserted before position 5"
+
+parentColumns := func(chains) {
+	columns := []
+	priority := 44900
+	for chain in chains {
+		for p in PARENT_COLUMNS {
+			domain := chainDomain(chain)
+			if !is_undefined(p.alphabet) {
+				domain = maps.merge({ "pl7.app/alphabet": p.alphabet }, domain)
+			}
+			extra := { "pl7.app/label": LABEL[chain] + " " + p.label }
+			if p.field == "aaMutations" || p.field == "ntMutations" {
+				extra["pl7.app/description"] = MUTATIONS_DESCRIPTION
+				extra["pl7.app/table/fontFamily"] = "monospace"
+			}
+			columns = append(columns, {
+				column: SIDE[chain] + "_parent_" + p.field,
+				allowNA: true,
+				naRegex: "",
+				spec: {
+					name: p.name,
+					valueType: p.type,
+					domain: domain,
+					annotations: a(string(priority), p.visibility, extra)
+				}
+			})
+			priority = priority - 10
+		}
+	}
+	return columns
+}
+
+// The sequence of each named sub-region of a reference (a graft), per side, as the
+// block's other region columns are: the sub-region's name is the feature. No numbering
+// schema: the reference, not the scheme, draws these borders.
+subRegionColumns := func(chains, subRegions) {
+	columns := []
+	priority := 44300
+	for chain in chains {
+		for sub in subRegions {
+			if CHAIN_OF[sub.side] != chain {
+				continue
+			}
+			for short, alphabet in ALPHABETS {
+				columns = append(columns, {
+					column: SIDE[chain] + "_sub_" + sub.name + "_" + short,
+					allowNA: true,
+					naRegex: "",
+					spec: {
+						name: "pl7.app/vdj/sequence",
+						valueType: "String",
+						domain: maps.merge({
+							"pl7.app/alphabet": alphabet,
+							"pl7.app/vdj/feature": sub.name
+						}, chainDomain(chain)),
+						annotations: a(string(priority), short == "aa" ? "default" : "optional", {
+							"pl7.app/label": LABEL[chain] + " " + sub.name + " " + short,
+							"pl7.app/table/fontFamily": "monospace"
+						})
+					}
+				})
+				priority = priority - 10
+			}
+		}
+	}
+	return columns
+}
+
+// The reference state matrix keyed by clone: [clone, parentId, aa position] -> state,
+// the profiler's shape with the clone as the variant.
+stateMatrixSettings := func(blockId, ...opts) {
+	pairing := len(opts) > 0 ? opts[0] : undefined
+	return {
+		axes: [
+			keyAxis(blockId, false, pairing),
+			{
+				column: "parentId",
+				naRegex: "",
+				spec: {
+					name: "pl7.app/repertoire/parentId",
+					type: "String",
+					annotations: { "pl7.app/label": "Parent" }
+				}
+			},
+			{
+				column: "position",
+				naRegex: "",
+				spec: {
+					name: "pl7.app/repertoire/position",
+					type: "String",
+					domain: {
+						"pl7.app/repertoire/numbering": "naive",
+						"pl7.app/alphabet": "aminoacid"
+					},
+					annotations: { "pl7.app/label": "Position aa" }
+				}
+			}
+		],
+		columns: [{
+			column: "state",
+			allowNA: false,
+			spec: {
+				name: "pl7.app/repertoire/stateMatrix",
+				valueType: "String",
+				annotations: {
+					"pl7.app/label": "Mutation State aa",
+					"pl7.app/table/fontFamily": "monospace",
+					"pl7.app/table/orderPriority": "70000",
+					"pl7.app/table/visibility": "default"
+				}
+			}
+		}],
+		storageFormat: "Parquet",
+		partitionKeyLength: 0
+	}
+}
+
 addAll := func(into, more) {
 	for item in more {
 		into = append(into, item)
@@ -610,6 +740,8 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	nameId := len(opts) > 0 && opts[0] == true
 	aminoAcid := len(opts) > 1 && opts[1] == true
 	pairing := len(opts) > 2 ? opts[2] : undefined
+	withParent := len(opts) > 3 && opts[3] == true
+	subRegions := len(opts) > 4 && !is_undefined(opts[4]) ? opts[4] : []
 	chains := CHAINS
 	if !is_undefined(sides) {
 		chains = []
@@ -630,6 +762,10 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 		columns = addAll(columns, flankColumns(chains))
 		columns = addAll(columns, annotationColumns(chains))
 		columns = addAll(columns, germlineSequenceColumns(chains))
+	}
+	if withParent {
+		columns = addAll(columns, parentColumns(chains))
+		columns = addAll(columns, subRegionColumns(chains, subRegions))
 	}
 	columns = addAll(columns, propertyColumns(properties))
 	return {
@@ -694,5 +830,6 @@ export {
 	datasetTrace: datasetTrace,
 	traceFileColumn: traceFileColumn,
 	variantSettings: variantSettings,
-	abundanceSettings: abundanceSettings
+	abundanceSettings: abundanceSettings,
+	stateMatrixSettings: stateMatrixSettings
 }

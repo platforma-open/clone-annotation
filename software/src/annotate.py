@@ -20,6 +20,7 @@ import pathlib
 import re
 import sys
 
+import parent as parent_calls
 from regions import (
     FEATURES,
     BUCKET_TABLE,
@@ -1377,19 +1378,25 @@ def best_verdict(members, by_well):
 
 
 def write_clones(path, annotations, sequences, properties, counts=None, accepted=None,
-                   verdicts=(), name_identity=False, amino_acid=False):
+                   verdicts=(), name_identity=False, amino_acid=False, parent_rows=None,
+                   subregions=()):
     """One row per distinct clone, with every well it was seen in.
 
     Identity is both chains letter for letter, on the set's own alphabet
     (nucleotide by default, amino acid for an AA set), and nothing looser (R17).
     After collapse a clone is not in a well; it was observed in several, so the
     wells travel with it and so does everything measured on each of them (R12).
+
+    With `parent_rows` (a list) each row also carries its lead call per chain, and
+    `(key, heavy call, light call)` is appended to `parent_rows` for the state matrix.
     """
     by_id = {m["id"]: m for m in sequences}
     by_well = {(w["plate"], w["well"]): w for w in verdicts}
     groups = clones_by_key(annotations, accepted, amino_acid)
 
     header = ["variantKey"] + clone_columns(properties)
+    if parent_rows is not None:
+        header += parent_calls.side_columns(subregions)
     with open(path, "w", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(header)
@@ -1424,13 +1431,17 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
                 row += [value, ", ".join("%s: %s" % pair for pair in seen), disagrees]
                 if prop.get("type") in ("Long", "Double"):
                     row += [summary[s] if summary else "" for s in ("min", "median", "max", "mean")]
+            if parent_rows is not None:
+                cells, (heavy, light) = parent_calls.clone_cells(members, subregions)
+                row += cells
+                parent_rows.append((key, heavy, light))
             writer.writerow(row)
 
 
 def chain_reasons(entry):
     """What is wrong with one chain the sequence identified, as failed and warning reasons."""
     failed, warning = set(), set()
-    if entry.get("status") != STATUS_ANNOTATED:
+    if entry.get("status") not in (STATUS_ANNOTATED, parent_calls.FROM_REFERENCE):
         failed.add("Annotation failed")
     elif not entry.get("domainComplete"):
         failed.add("Incomplete domain")
@@ -1729,6 +1740,17 @@ def main(argv=None):
     p.add_argument("--amino-acid", action="store_true",
                    help="The set is amino acid: no nucleotide and no germline, and clones "
                         "collapse on the amino-acid VDJRegion, not the nucleotide one")
+    p.add_argument("--parent_assignments", required=False,
+                   help="mitool --read-assignments TSV; with it each clone gets its lead call")
+    p.add_argument("--parent_read_ids", required=False,
+                   help="The read id at each mitool read index, one per line")
+    p.add_argument("--parent_variants", required=False, help="mitool variants TSV")
+    p.add_argument("--parent_aa_variants", required=False, help="mitool aa-variants TSV")
+    p.add_argument("--parent_state_matrix", required=False, help="mitool aa-state-matrix TSV")
+    p.add_argument("--parent_subregions", required=False,
+                   help="The references' named sub-regions, as JSON [{side, name}]")
+    p.add_argument("--out_parent_state_tsv", required=False,
+                   help="The aa state matrix keyed by clone")
     for bucket in BUCKETS:
         p.add_argument("--csv_%s" % bucket.lower(), required=False)
     args = p.parse_args(argv)
@@ -1864,9 +1886,12 @@ def main(argv=None):
             # regions, its chain and its translation.
             not_aligned.append(where.strip())
 
-    def base_entry(sequence):
+    def base_entry(sequence, read_id):
         return {
             "id": sequence["id"],
+            # The record the bases came from; differs from `id` where a single read
+            # numbered better than the merge.
+            "readId": read_id,
             "plate": sequence["plate"],
             "well": sequence["well"],
             "declaredChain": sequence["chain"],
@@ -1884,7 +1909,7 @@ def main(argv=None):
             # chains share the read, so they share its id and pair key; the side
             # keeps their sequence keys apart.
             for pick in picks:
-                entry = base_entry(sequence)
+                entry = base_entry(sequence, chosen)
                 entry["sideTag"] = pick[0]
                 entry["construct"] = True
                 fill_domain(entry, pick, nucleotide, sequence)
@@ -1898,7 +1923,7 @@ def main(argv=None):
                            sequence.get("source"), constant_hit=own)
                 annotations.append(entry)
         else:
-            entry = base_entry(sequence)
+            entry = base_entry(sequence, chosen)
             if picks:
                 fill_domain(entry, picks[0], nucleotide, sequence)
             else:
@@ -1909,6 +1934,18 @@ def main(argv=None):
                     not_numbered.append(where.strip())
             join_mixcr(entry, chosen, where, sequence.get("source"))
             annotations.append(entry)
+
+    # Before pairing, so a chain whose domain a reference gave pairs like any other.
+    with_parent = bool(args.parent_assignments)
+    if with_parent:
+        calls = parent_calls.read_calls(args.parent_assignments, args.parent_read_ids,
+                                        args.parent_variants, args.parent_aa_variants)
+        for entry in annotations:
+            entry["parent"] = calls.get(entry["readId"])
+            if parent_calls.fill_from_reference(entry, FEATURES, WHOLE, STATUS_ANNOTATED):
+                placed = ("%s %s %s" % (entry["plate"], entry["well"], entry["declaredChain"])).strip()
+                if placed in not_numbered:
+                    not_numbered.remove(placed)
 
     unpaired, mismatched = pair_up(annotations, args.chains_declared)
 
@@ -1922,10 +1959,16 @@ def main(argv=None):
         write_pairs(args.out_pairs_tsv, annotations, sequences, verdicts)
     accepted = accepted_wells(verdicts, args.export)
     collapse = {}
+    parent_rows = [] if with_parent else None
     if args.out_clones_tsv:
         write_clones(args.out_clones_tsv, annotations, sequences, properties, collapse,
                        accepted, verdicts, name_identity=args.name_identity,
-                       amino_acid=args.amino_acid)
+                       amino_acid=args.amino_acid, parent_rows=parent_rows,
+                       subregions=(json.loads(pathlib.Path(args.parent_subregions).read_text())
+                                   if args.parent_subregions else ()))
+    if with_parent and args.out_parent_state_tsv:
+        parent_calls.write_state_matrix(args.out_parent_state_tsv, parent_rows,
+                                        args.parent_state_matrix)
     if args.out_abundance_tsv:
         write_abundance(args.out_abundance_tsv, annotations, accepted, args.amino_acid)
     if args.out_trace_reads_tsv:
