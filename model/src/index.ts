@@ -27,6 +27,9 @@ import {
 export type { AxisId, ImportFileHandle, PlSelectionModel, PTableKey };
 export { createPlSelectionModel, getFilePathFromHandle };
 export * from "./path_pattern";
+export * from "./leads";
+import type { Lead, RegionRow } from "./leads";
+import { numberableLeads, runLeads, subRegionsOf } from "./leads";
 export type {
   InputForm,
   Property,
@@ -304,6 +307,13 @@ export type FastaHeader = {
 export type BlockData = BlockParams & {
   /** What the scientist calls this set. */
   name: string;
+  /** Leads to compare every clone to. Empty: germline annotation only. */
+  leads: Lead[];
+  /**
+   * Whether ANARCI finds each reference's region borders. Off: each reference part
+   * carries its own region table (`Lead.regions`).
+   */
+  autoDetectRegions: boolean;
   /** Every trace the scientist selected, before the name pattern is applied. */
   traceFiles: ImportFileHandle[];
   /** Whether the set is many one-record files or one file of many records. */
@@ -518,6 +528,22 @@ function tagProperties(
   });
 }
 
+/**
+ * The reference part of the run args. mitool compares nucleotides, so an amino-acid
+ * set gets no reference calls. With auto-detection off each part carries its region
+ * table, and the sub-regions named in them become clone columns.
+ */
+function referenceArgs(data: BlockData) {
+  if ((data.form ?? "trace") === "fastaAa") return { leads: [], subRegions: [] };
+  const manual = data.autoDetectRegions === false;
+  const leads = runLeads(data.leads, manual);
+  return {
+    leads,
+    autoDetectRegions: !manual,
+    subRegions: manual ? subRegionsOf(leads) : [],
+  };
+}
+
 /** The field exists only once the block has run on a set that holds files. */
 const TRACE_REPORT = { field: "traceReport", allowPermanentAbsence: true } as const;
 const ANNOTATION = { field: "annotation", allowPermanentAbsence: true } as const;
@@ -536,8 +562,15 @@ const dataModel = new DataModelBuilder({ kind })
     ...prev,
     form: prev.form ?? "trace",
   }))
+  .migrate<BlockData>("v4", (prev) => ({
+    ...prev,
+    leads: prev.leads ?? [],
+    autoDetectRegions: prev.autoDetectRegions ?? true,
+  }))
   .init(({ params }) => ({
     name: DEFAULT_NAME,
+    leads: [],
+    autoDetectRegions: true,
     traceFiles: [],
     properties: [],
     sequenceTableState: createPlDataTableStateV2(),
@@ -607,6 +640,10 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // Only the combined shape needs its files in prerun (to read headers). The
     // per-file shape keeps its many files in the main run.
     traceFiles: (data.fileShape ?? "perFile") === "combined" ? (data.traceFiles ?? []) : [],
+    // Numbered here so the region tables can start from ANARCI's borders. Only the
+    // sequences matter, so editing a table does not renumber.
+    references: (data.form ?? "trace") === "fastaAa" ? [] : numberableLeads(data.leads),
+    numberingScheme: data.numberingScheme ?? "imgt",
   }))
 
   .args((data) => {
@@ -631,6 +668,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       numberingScheme: data.numberingScheme,
       species: data.species,
       exportWells: data.exportWells,
+      ...referenceArgs(data),
     };
   })
 
@@ -717,6 +755,17 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     ctx.prerun
       ?.resolve({ field: "fastaFileHeaders", allowPermanentAbsence: true })
       ?.getDataAsJsonOrUndefined<string[][]>(),
+  )
+
+  /**
+   * ANARCI's borders for each reference part, by parent id (`<name>|VH`), from prerun:
+   * `{ regions, error? }`. What the region tables start from when auto-detection is
+   * switched off; `error` is why auto-detection would stop the run.
+   */
+  .output("referenceRegions", (ctx) =>
+    ctx.prerun
+      ?.resolve({ field: "referenceRegions", allowPermanentAbsence: true })
+      ?.getDataAsJsonOrUndefined<Record<string, { regions?: RegionRow[]; error?: string }>>(),
   )
 
   .output("isRunning", (ctx) => ctx.outputs?.getIsReadyOrError() === false)

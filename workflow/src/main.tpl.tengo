@@ -17,6 +17,7 @@ readerTrace := import(":reader-trace")
 readerFastaNt := import(":reader-fasta-nt")
 readerFastaAa := import(":reader-fasta-aa")
 readerFastqNt := import(":reader-fastq-nt")
+refRegions := import(":ref-regions")
 
 // One reader per input form. Each writes the same reads-stage contract, so the
 // whole annotate -> pair -> collapse -> emit tail is shared. Modelled on
@@ -399,6 +400,97 @@ wf.body(func(args) {
 				arg("--constant").arg("constant.tsv")
 		}
 
+		// Lead calls: every consensus goes through one pooled mitool run against the
+		// declared leads, and mitool's per-read table maps each variant back to its read.
+		// Every quality gate is off; the block's own QC decides what is kept.
+		withParent := !isAminoAcid && !is_undefined(args.leads) && len(args.leads) > 0
+		if withParent {
+			parentSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:parent")
+			mitoolSw := assets.importSoftware("@platforma-open/milaboratories.software-mitool:memory-from-limits")
+
+			prepared := exec.builder().
+				software(parentSw).
+				addFile(tracy.nucleotideName, contract.nucleotide).
+				writeFile("leads.json", args.leads).
+				arg("prepare").
+				arg("--sequences").arg(tracy.nucleotideName).
+				arg("--leads").arg("leads.json").
+				arg("--out_reads").arg("reads.fastq").
+				arg("--out_ids").arg("read_ids.txt").
+				arg("--out_parents").arg("parents.fa").
+				saveFile("reads.fastq").
+				saveFile("read_ids.txt").
+				saveFile("parents.fa").
+				printErrStreamToStdout().
+				inMediumQueue().
+				run()
+
+			parsed := exec.builder().
+				software(mitoolSw).
+				addFile("reads.fastq", prepared.getFile("reads.fastq")).
+				arg("parse").
+				arg("--pattern").arg("^(R1:*)").
+				arg("reads.fastq").
+				arg("reads.mic").
+				saveFile("reads.mic").
+				printErrStreamToStdout().
+				mem("4GiB").
+				cpu(2).
+				inMediumQueue().
+				run()
+
+			// The references' FR/CDR borders, so mitool cuts each variant along them. Auto
+			// detection stops the run, naming the reference, when ANARCI cannot number one
+			// to FR4; the scientist then sets its regions by hand.
+			regions := undefined
+			if args.autoDetectRegions == false {
+				regions = refRegions.manual(args.leads)
+			} else {
+				regions = refRegions.number(args.leads, scheme, true)
+			}
+
+			analyzed := exec.builder().
+				software(mitoolSw).
+				addFile("reads.mic", parsed.getFile("reads.mic")).
+				addFile("parents.fa", prepared.getFile("parents.fa")).
+				addFile("overlay.json", regions.getFile("overlay.json")).
+				arg("repertoire").arg("analyze").
+				arg("--parents").arg("parents.fa").
+				arg("--parent-regions").arg("overlay.json").
+				arg("-Malign.filter.minBaseQuality=-1").
+				arg("-Massemble.minVariantQuality=-1").
+				arg("-Massemble.minVariantReads=-1").
+				arg("--read-assignments").arg("reads.tsv").
+				arg("--threads").argExpr("{system.cpu}").
+				arg("reads.mic").
+				arg("lead").
+				saveFile("reads.tsv").
+				saveFile("lead.variants.tsv").
+				saveFile("lead.aa-variants.tsv").
+				saveFile("lead.aa-state-matrix.tsv").
+				printErrStreamToStdout().
+				mem("4GiB").
+				cpu(2).
+				inMediumQueue().
+				run()
+
+			annotated.
+				addFile("read_ids.txt", prepared.getFile("read_ids.txt")).
+				addFile("reads.tsv", analyzed.getFile("reads.tsv")).
+				addFile("lead.variants.tsv", analyzed.getFile("lead.variants.tsv")).
+				addFile("lead.aa-variants.tsv", analyzed.getFile("lead.aa-variants.tsv")).
+				addFile("lead.aa-state-matrix.tsv", analyzed.getFile("lead.aa-state-matrix.tsv")).
+				arg("--parent_assignments").arg("reads.tsv").
+				arg("--parent_read_ids").arg("read_ids.txt").
+				arg("--parent_variants").arg("lead.variants.tsv").
+				arg("--parent_aa_variants").arg("lead.aa-variants.tsv").
+				arg("--parent_state_matrix").arg("lead.aa-state-matrix.tsv").
+				writeFile("subregions.json", is_undefined(args.subRegions) ? [] : args.subRegions).
+				arg("--parent_subregions").arg("subregions.json").
+				arg("--out_parent_state_tsv").arg("parent_state.tsv").
+				saveFile("parent_state.tsv")
+		}
+
 		if chainsDeclared {
 			annotated.arg("--chains-declared")
 		}
@@ -435,13 +527,11 @@ wf.body(func(args) {
 		if is_undefined(label) || label == "" {
 			label = "Clone Annotation"
 		}
-		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid }
+		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid, withParent: withParent, subRegions: withParent && !is_undefined(args.subRegions) ? args.subRegions : [] }
 		if len(allProps) > 0 {
 			params.properties = allProps
 		}
-		// Ephemeral, because it waits on the run's output before it can say
-		// which columns exist. A pure template may not await.
-		tables := render.createEphemeral(tablesTpl, {
+		tablesInputs := {
 			sides: annotatedRun.getFileContent("sides.json"),
 			pairing: annotatedRun.getFileContent("pairing.json"),
 			pairs: annotatedRun.getFile("pairs.tsv"),
@@ -450,7 +540,13 @@ wf.body(func(args) {
 			plates: annotatedRun.getFile("plates.tsv"),
 			wells: annotatedRun.getFile("wells.tsv"),
 			params: smart.createJsonResource(params)
-		})
+		}
+		if withParent {
+			tablesInputs.parentState = annotatedRun.getFile("parent_state.tsv")
+		}
+		// Ephemeral, because it waits on the run's output before it can say
+		// which columns exist. A pure template may not await.
+		tables := render.createEphemeral(tablesTpl, tablesInputs)
 		outputs.pairsTable = pframes.exportFrame(tables.output("pairsTable"))
 		outputs.clonesTable = pframes.exportFrame(tables.output("clonesTable"))
 		outputs.plateSummaryTable = pframes.exportFrame(tables.output("plateSummaryTable"))

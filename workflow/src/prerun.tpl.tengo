@@ -7,6 +7,7 @@ file := import("@platforma-sdk/workflow-tengo:file")
 exec := import("@platforma-sdk/workflow-tengo:exec")
 assets := import("@platforma-sdk/workflow-tengo:assets")
 fmt := import("fmt")
+refRegions := import(":ref-regions")
 
 wf.body(func(args) {
 	outputs := {}
@@ -46,6 +47,13 @@ wf.body(func(args) {
 		outputs.fastaFileImports = fastaImports
 		result := run.saveFileContent("headers.json").inMediumQueue().run()
 		outputs.fastaFileHeaders = result.getFileContent("headers.json")
+	}
+
+	// The references' region borders, as ANARCI finds them, for the region tables to
+	// start from. Never fails: a reference ANARCI cannot number carries its reason.
+	if !is_undefined(args.references) && len(args.references) > 0 {
+		referenceRegions := refRegions.number(args.references, args.numberingScheme, false)
+		outputs.referenceRegions = referenceRegions.getFileContent("regions.json")
 	}
 
 	return {
