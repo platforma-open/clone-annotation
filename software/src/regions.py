@@ -39,6 +39,15 @@ REGION_RANGES = {
 
 SCHEMES = sorted(REGION_RANGES)
 
+# The conserved Cys before CDR3 and the Trp/Phe after it. The junction runs from one to the
+# other, inclusive, whatever scheme drew the CDR3: under Kabat and Chothia CDR3 starts two
+# residues after the Cys, so the junction is not CDR3 plus one codon each side there.
+CONSERVED = {
+    "imgt": {"H": (104, 118), "KL": (104, 118)},
+    "kabat": {"H": (92, 103), "KL": (88, 98)},
+    "chothia": {"H": (92, 103), "KL": (88, 98)},
+}
+
 # ANARCI writes one CSV per chain class it recognised. T-cell buckets are listed
 # so TCR material needs no change here.
 BUCKETS = ["H", "KL", "A", "B", "G", "D"]
@@ -113,3 +122,37 @@ def build_regions(
         {f: "".join(amino[f]) for f in FEATURES},
         {f: "".join(bases[f]) for f in FEATURES},
     )
+
+
+def junction(
+    labels: List[str],
+    residues: List[str],
+    bounds: Tuple[int, int],
+    codon=None,
+    first_index: int = 0,
+) -> Tuple[str, str]:
+    """The junction as `(amino, bases)`: the conserved Cys through the conserved Trp/Phe,
+    inclusive. Both are "" unless both conserved positions are numbered, because a junction
+    cut short at either end would read as a shorter real one. Bases are "" without `codon`.
+    Walks the residues the same way `build_regions` does, so the codons match it."""
+    first, last = bounds
+    amino: List[str] = []
+    bases: List[str] = []
+    seen = set()
+    index = first_index
+    for label, residue in zip(labels, residues):
+        if _is_gap(residue):
+            continue
+        at = index
+        index += 1
+        num = position_number(label)
+        if num is None or not first <= num <= last:
+            continue
+        if label.strip() in (str(first), str(last)):
+            seen.add(int(label))
+        amino.append(residue.strip())
+        if codon is not None:
+            bases.append(codon(at))
+    if seen != {first, last}:
+        return "", ""
+    return "".join(amino), "".join(bases)

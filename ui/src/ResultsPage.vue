@@ -3,6 +3,7 @@ import { SequenceViewerPluginModal } from "@milaboratories/sequence-viewer";
 import {
   createPlSelectionModel,
   DEFAULT_QUALITY_THRESHOLD,
+  getRawPlatformaInstance,
   type PlSelectionModel,
   type ResultsTab,
 } from "@platforma-open/milaboratories.clone-annotation.model";
@@ -54,12 +55,76 @@ const viewerSelection = computed((): PlSelectionModel | undefined => {
   if (axis === undefined || selectedCount.value === 0) return undefined;
   return { axesSpec: [axis], selectedKeys: cloneSelection.value.selectedKeys };
 });
+
+// The File System Access API is missing from the DOM types this block compiles against.
+type SaveFilePicker = (options: {
+  suggestedName: string;
+  types: { description: string; accept: Record<string, string[]> }[];
+}) => Promise<{
+  createWritable(): Promise<{ write(data: Uint8Array): Promise<void>; close(): Promise<void> }>;
+}>;
+
+const exportingAirr = ref(false);
+const AIRR_FILE_NAME = "clone-annotation-airr.tsv";
+
+/** Saves through the browser's own download when the save dialog API is missing. */
+function downloadAirr(content: Uint8Array) {
+  const url = URL.createObjectURL(
+    new Blob([content as Uint8Array<ArrayBuffer>], { type: "text/tab-separated-values" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = AIRR_FILE_NAME;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+async function exportAirr() {
+  const file = app.model.outputs.airrFile;
+  if (!file) return;
+  const pick = (window as unknown as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
+  let target;
+  if (pick) {
+    try {
+      target = await pick({
+        suggestedName: AIRR_FILE_NAME,
+        types: [
+          { description: "AIRR TSV files", accept: { "text/tab-separated-values": [".tsv"] } },
+        ],
+      });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      throw e;
+    }
+  }
+  exportingAirr.value = true;
+  try {
+    const content = await getRawPlatformaInstance().blobDriver.getContent(file.handle);
+    if (!target) {
+      downloadAirr(content);
+      return;
+    }
+    const writable = await target.createWritable();
+    await writable.write(content);
+    await writable.close();
+  } finally {
+    exportingAirr.value = false;
+  }
+}
 </script>
 
 <template>
   <PlBlockPage>
     <template #title>Results</template>
     <template #append>
+      <PlBtnGhost
+        icon="export"
+        :disabled="!app.model.outputs.airrFile"
+        :loading="exportingAirr"
+        @click.stop="exportAirr"
+      >
+        Export AIRR
+      </PlBtnGhost>
       <PlBtnGhost
         v-if="tab === 'clones'"
         :disabled="!viewerSelection"
