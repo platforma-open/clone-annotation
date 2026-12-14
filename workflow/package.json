@@ -1,6 +1,6 @@
 {
   "name": "@platforma-open/milaboratories.clone-annotation.workflow",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "private": true,
   "description": "Tengo-based template",
   "type": "module",

@@ -1,5 +1,16 @@
 # @platforma-open/milaboratories.clone-annotation.workflow
 
+## 1.4.0
+
+### Minor Changes
+
+- 620d011: Export the clones table's chains as an AIRR Rearrangement file
+
+### Patch Changes
+
+- Updated dependencies [620d011]
+  - @platforma-open/milaboratories.clone-annotation.software@1.4.0
+
 ## 1.3.2
 
 ### Patch Changes
