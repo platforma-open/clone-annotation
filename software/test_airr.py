@@ -89,6 +89,24 @@ def test_a_deletion_is_a_gap_in_the_sequence_alignment():
     check("the deleted base shows in both strings", pair, ("AAA-CCCGGGTTT", "AAATCCCGGGTTT"))
 
 
+def gapped_row(read, alignment):
+    return airr.row({"id": "x", "nucleotide": read, "strand": read, "read": read,
+                     "nt": {"VDJRegion": read}, "aa": {"VDJRegion": "KPGF"},
+                     "germlineAa": "KPGF", "alignments": {"V": (alignment, None)}})
+
+
+def test_a_deletion_leaves_no_amino_acid_alignment():
+    out = gapped_row("AAACCCGGGTTT", (0, 13, 0, 12, [("D", 3, "T", "")]))
+    check("neither translation matches a gapped string",
+          (out["sequence_alignment_aa"], out["germline_alignment_aa"]), ("", ""))
+
+
+def test_an_insertion_keeps_the_sequence_translation_only():
+    out = gapped_row("AAACCCAGGGTTT", (0, 12, 0, 13, [("I", 6, "", "A")]))
+    check("the ungapped sequence keeps its translation",
+          (out["sequence_alignment_aa"], out["germline_alignment_aa"]), ("KPGF", ""))
+
+
 def test_an_insertion_is_a_gap_in_the_germline_alignment():
     # Germline AAACCCGGGTTT; the read carries an extra A before germline 6.
     read = "AAACCCAGGGTTT"
@@ -167,6 +185,9 @@ def test_a_property_named_like_an_airr_field_is_renamed():
     check("collisions get a suffix, repeats too",
           airr.property_columns(["ELISA", "locus", "ELISA", "a\tb"]),
           ["ELISA", "locus_property", "ELISA_property", "a b"])
+    check("so do AIRR fields the export does not write",
+          airr.property_columns(["duplicate_count", "clone_id"]),
+          ["duplicate_count_property", "clone_id_property"])
 
 
 # --- the whole script ------------------------------------------------------------

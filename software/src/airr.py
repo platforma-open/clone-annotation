@@ -35,6 +35,40 @@ COLUMNS = (
     + ["wells", "well_count", "mean_quality"]
 )
 
+# Every field name of the AIRR Rearrangement schema (airr 2.0.0). The spec lets a file add
+# columns only under names it does not define, so a sheet property may not take one of these.
+AIRR_FIELDS = frozenset(
+    """
+    sequence_id sequence quality sequence_aa rev_comp productive vj_in_frame stop_codon
+    complete_vdj locus locus_species v_call d_call d2_call j_call c_call
+    sequence_alignment quality_alignment sequence_alignment_aa germline_alignment
+    germline_alignment_aa junction junction_aa np1 np1_aa np2 np2_aa np3 np3_aa cdr1
+    cdr1_aa cdr2 cdr2_aa cdr3 cdr3_aa fwr1 fwr1_aa fwr2 fwr2_aa fwr3 fwr3_aa fwr4 fwr4_aa
+    v_score v_identity v_support v_cigar d_score d_identity d_support d_cigar d2_score
+    d2_identity d2_support d2_cigar j_score j_identity j_support j_cigar c_score
+    c_identity c_support c_cigar v_sequence_start v_sequence_end v_germline_start
+    v_germline_end v_alignment_start v_alignment_end d_sequence_start d_sequence_end
+    d_germline_start d_germline_end d_alignment_start d_alignment_end d2_sequence_start
+    d2_sequence_end d2_germline_start d2_germline_end d2_alignment_start d2_alignment_end
+    j_sequence_start j_sequence_end j_germline_start j_germline_end j_alignment_start
+    j_alignment_end c_sequence_start c_sequence_end c_germline_start c_germline_end
+    c_alignment_start c_alignment_end cdr1_start cdr1_end cdr2_start cdr2_end cdr3_start
+    cdr3_end fwr1_start fwr1_end fwr2_start fwr2_end fwr3_start fwr3_end fwr4_start
+    fwr4_end v_sequence_alignment v_sequence_alignment_aa d_sequence_alignment
+    d_sequence_alignment_aa d2_sequence_alignment d2_sequence_alignment_aa
+    j_sequence_alignment j_sequence_alignment_aa c_sequence_alignment
+    c_sequence_alignment_aa v_germline_alignment v_germline_alignment_aa
+    d_germline_alignment d_germline_alignment_aa d2_germline_alignment
+    d2_germline_alignment_aa j_germline_alignment j_germline_alignment_aa
+    c_germline_alignment c_germline_alignment_aa junction_length junction_aa_length
+    np1_length np2_length np3_length n1_length n2_length n3_length p3v_length p5d_length
+    p3d_length p5d2_length p3d2_length p5j_length v_frameshift j_frameshift d_frame
+    d2_frame consensus_count duplicate_count umi_count cell_id clone_id repertoire_id
+    reactivity_id reactivity_ref sample_processing_id data_processing_id
+    rearrangement_type rearrangement_id rearrangement_set_id germline_database
+    """.split()
+)
+
 LOCI = {"IGH", "IGK", "IGL", "TRA", "TRB", "TRG", "TRD"}
 
 # Loci that recombine without a D gene. MiXCR can still place a few bases of a heavy-chain
@@ -255,10 +289,14 @@ def row(record: Dict[str, object]) -> Dict[str, object]:
         if pair:
             out["sequence_alignment"], out["germline_alignment"] = pair
             germline_aa = record.get("germlineAa") or ""
-            # One amino acid per codon holds only while no gap shifts that string's frame.
+            # One amino acid per codon holds only while no gap shifts the frame. The
+            # sequence's own translation needs only its own string ungapped. The germline's
+            # translation comes from the ungapped domain, so it needs both strings ungapped:
+            # a deletion adds germline bases the domain does not have.
             if ALIGNMENT_GAP in pair[0]:
                 out["sequence_alignment_aa"] = ""
-            if ALIGNMENT_GAP not in pair[1] and len(germline_aa) * 3 == len(domain):
+            if (ALIGNMENT_GAP not in pair[0] and ALIGNMENT_GAP not in pair[1]
+                    and len(germline_aa) * 3 == len(domain)):
                 out["germline_alignment_aa"] = germline_aa.replace(GERMLINE_GAP, "X")
     if read_offset >= 0:
         for gene in GENES:
@@ -284,7 +322,7 @@ _UNSAFE = re.compile(r"[\t\r\n]+")
 def property_columns(names: Iterable[str]) -> List[str]:
     """Header names for the sheet's columns. A name that would land on an AIRR field or
     repeat another keeps its text with a suffix, so no column is overwritten."""
-    taken = set(COLUMNS)
+    taken = set(COLUMNS) | AIRR_FIELDS
     out = []
     for name in names:
         base = _UNSAFE.sub(" ", name).strip() or "property"
