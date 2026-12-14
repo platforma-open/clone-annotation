@@ -234,7 +234,6 @@ export type QcTotal = {
 
 export type AnnotationReport = {
   scheme: string;
-  annotations: Annotation[];
   /** Sequences ANARCI could not number. They are not failed, only undescribed. */
   notNumbered: string[];
   /** Sequences no germline reference reached. Everything else about them stands. */
@@ -878,7 +877,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
         ?.find((c) => c.spec.axesSpec.length === 1)?.spec.axesSpec[0],
   )
 
-  /** Regions from ANARCI and germline from MiXCR, joined onto each sequence. */
+  /** The run's QC summary. The per-sequence rows are in `sequencesTable`. */
   .output("annotation", (ctx) =>
     ctx.outputs?.resolve(ANNOTATION)?.getDataAsJsonOrUndefined<AnnotationReport>(),
   )

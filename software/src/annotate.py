@@ -1698,6 +1698,9 @@ def main(argv=None):
                    help="MiXCR exportAlignments TSV from the C-boundary pass, for the C gene "
                         "and isotype the domain-trimmed main align cannot see")
     p.add_argument("--out", required=True)
+    p.add_argument("--out_summary", required=False,
+                   help="The report without the per-sequence annotations, small enough "
+                        "for the block to keep as an inline value")
     p.add_argument("--out_sequences_tsv", required=False, help="One row per sequence, for the p-frame")
     p.add_argument("--out_pairs_tsv", required=False,
                    help="One row per pair, the two chains side by side")
@@ -1951,26 +1954,25 @@ def main(argv=None):
         pairing = "construct" if any(e.get("construct") for e in annotations) else "declared"
         pathlib.Path(args.out_pairing).write_text(json.dumps(pairing))
 
+    summary = {
+        "scheme": args.scheme,
+        "notNumbered": not_numbered,
+        "notAligned": not_aligned,
+        "paired": (pairing_applies(annotations, args.chains_declared)
+                   or any(e.get("construct") for e in annotations)),
+        "sides": sides,
+        "unpaired": unpaired,
+        "chainMismatch": mismatched,
+        "collapse": collapse,
+        "wells": verdicts,
+        "total": total,
+        "reasonHelp": reason_help(),
+    }
     pathlib.Path(args.out).write_text(
-        json.dumps(
-            {
-                "scheme": args.scheme,
-                "annotations": annotations,
-                "notNumbered": not_numbered,
-                "notAligned": not_aligned,
-                "paired": (pairing_applies(annotations, args.chains_declared)
-                           or any(e.get("construct") for e in annotations)),
-                "sides": sides,
-                "unpaired": unpaired,
-                "chainMismatch": mismatched,
-                "collapse": collapse,
-                "wells": verdicts,
-                "total": total,
-                "reasonHelp": reason_help(),
-            },
-            indent=2,
-        )
+        json.dumps({**summary, "annotations": annotations}, indent=2)
     )
+    if args.out_summary:
+        pathlib.Path(args.out_summary).write_text(json.dumps(summary, separators=(",", ":")))
     print(
         "%d sequences, %d numbered, %d aligned"
         % (
