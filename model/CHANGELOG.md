@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.clone-annotation.model
 
+## 1.3.2
+
+### Patch Changes
+
+- d6bb9b2: Fix workflow failure with large number of files
+
 ## 1.3.1
 
 ### Patch Changes

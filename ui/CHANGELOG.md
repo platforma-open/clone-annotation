@@ -1,5 +1,12 @@
 # @platforma-open/milaboratories.clone-annotation.ui
 
+## 1.3.2
+
+### Patch Changes
+
+- Updated dependencies [d6bb9b2]
+  - @platforma-open/milaboratories.clone-annotation.model@1.3.2
+
 ## 1.3.1
 
 ### Patch Changes
