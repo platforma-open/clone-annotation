@@ -1814,7 +1814,7 @@ def main(argv=None):
     annotations, not_numbered, not_aligned = [], [], []
     # What the AIRR export needs beyond the entry, by sequence key: the consensus, the
     # strand it was numbered on, the junction, and MiXCR's read and alignments. Kept out
-    # of the entry because the entry is written to annotation.json, which the UI loads whole.
+    # of the entry because only the AIRR file uses them.
     airr_inputs = {}
 
     def remember(entry, nucleotide, mixcr_id):
