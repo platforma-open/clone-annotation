@@ -22,7 +22,7 @@ number := func(leads, scheme, strict) {
 		saveFile("ref_frames.fasta").
 		saveFile("ref_ids.json").
 		printErrStreamToStdout().
-		inMediumQueue().
+		resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
 		run()
 
 	// ANARCI writes no file when it numbers nothing, so the placeholders matter.
@@ -37,7 +37,7 @@ number := func(leads, scheme, strict) {
 		saveFile("anarci_H.csv").
 		saveFile("anarci_KL.csv").
 		printErrStreamToStdout().
-		inMediumQueue().
+		resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
 		run()
 
 	regions := exec.builder().
@@ -58,7 +58,7 @@ number := func(leads, scheme, strict) {
 		saveFile("overlay.json").
 		saveFileContent("regions.json").
 		printErrStreamToStdout().
-		inMediumQueue()
+		resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } })
 	if strict {
 		regions.arg("--strict")
 	}
@@ -76,7 +76,7 @@ manual := func(leads) {
 		arg("--out_overlay").arg("overlay.json").
 		saveFile("overlay.json").
 		printErrStreamToStdout().
-		inMediumQueue().
+		resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
 		run()
 }
 

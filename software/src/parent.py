@@ -68,6 +68,11 @@ def parents_from_leads(leads):
     return out
 
 
+def parent_sequences(leads):
+    """parentId -> nucleotide sequence, for every part the leads declare."""
+    return {pid: seq for pid, _name, _part, seq in parents_from_leads(leads)}
+
+
 def lead_of(parent_id):
     return parent_id.rsplit(PARENT_SEP, 1)[0] if parent_id else ""
 

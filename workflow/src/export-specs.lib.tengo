@@ -421,12 +421,14 @@ annotationColumns := func(chains) {
 // viewer's mismatch tracks. Hidden: it is read position-by-position against the
 // sequence, not shown as a table value. The sample's own residue where it matches
 // germline, the germline residue where it differs, a gap where no gene is templated.
+// A clone with a reference call carries its reference here instead: the viewer draws
+// one mismatch track per chain, and a declared library is read against its reference.
 GERMLINE_SEQUENCES := [
-	{ field: "germlineNt", alphabet: "nucleotide", label: "Germline nt" },
-	{ field: "germlineAa", alphabet: "aminoacid", label: "Germline aa" }
+	{ field: "germlineNt", alphabet: "nucleotide", label: "Germline nt", withParent: "Germline / Reference nt" },
+	{ field: "germlineAa", alphabet: "aminoacid", label: "Germline aa", withParent: "Germline / Reference aa" }
 ]
 
-germlineSequenceColumns := func(chains) {
+germlineSequenceColumns := func(chains, withParent) {
 	columns := []
 	priority := 42000
 	for chain in chains {
@@ -442,7 +444,7 @@ germlineSequenceColumns := func(chains) {
 						"pl7.app/alphabet": g.alphabet
 					}, chainDomain(chain)),
 					annotations: a(string(priority), "hidden", {
-						"pl7.app/label": LABEL[chain] + " " + g.label
+						"pl7.app/label": LABEL[chain] + " " + (withParent ? g.withParent : g.label)
 					})
 				}
 			})
@@ -761,7 +763,7 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	if !aminoAcid {
 		columns = addAll(columns, flankColumns(chains))
 		columns = addAll(columns, annotationColumns(chains))
-		columns = addAll(columns, germlineSequenceColumns(chains))
+		columns = addAll(columns, germlineSequenceColumns(chains, withParent))
 	}
 	if withParent {
 		columns = addAll(columns, parentColumns(chains))

@@ -20,6 +20,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "src"))
 
+import annotate  # noqa: E402
 import parent  # noqa: E402
 
 
@@ -234,12 +235,15 @@ class AnnotateWithReferenceTest(unittest.TestCase):
             (d / "h.csv").write_text("Id\n")
             write_anarci_light(d / "kl.csv", "m1|0")
             (d / "ids.txt").write_text("m0\nm1\n")
+            (d / "leads.json").write_text(json.dumps([
+                {"name": "L1", "vh": "GAGGTGCAGCTGGTGGAGTCTGGGGGAGGC", "vl": "GCT" * 130},
+            ]))
             write_tsv(d / "assign.tsv", ASSIGN_HEADER, [
                 ["0", "InVariant", "L1|VH", "k1", "forward", "aa1"],
                 ["1", "InVariant", "L1|VL", "k2", "forward", "aa2"],
             ])
             write_tsv(d / "nt.tsv", VARIANT_HEADER + ["ntSequence", "frameShift"], [
-                ["k1", "L1|VH", "SA10C", "1", "GAGGTGCAGCTG", "false"],
+                ["k1", "L1|VH", "SA10C", "1", "GAGGTGCAGCTGGTGGAGTCTGGGGGAGGC", "false"],
                 ["k2", "L1|VL", "", "0", "GACATCCAG", "false"],
             ])
             write_tsv(d / "aa.tsv", AA_HEADER + ["aaSequence"], [
@@ -252,6 +256,7 @@ class AnnotateWithReferenceTest(unittest.TestCase):
                             "--sequences", str(d / "seq.fasta"),
                             "--csv_h", str(d / "h.csv"), "--csv_kl", str(d / "kl.csv"),
                             "--chains-declared",
+                            "--parent_leads", str(d / "leads.json"),
                             "--parent_assignments", str(d / "assign.tsv"),
                             "--parent_read_ids", str(d / "ids.txt"),
                             "--parent_variants", str(d / "nt.tsv"),
@@ -264,6 +269,8 @@ class AnnotateWithReferenceTest(unittest.TestCase):
             result = json.loads((d / "annotation.json").read_text())
             heavy = next(a for a in result["annotations"] if a["id"] == "m0")
             self.assertEqual(heavy["status"], parent.FROM_REFERENCE)
+            # The mismatch track carries the reference, not the germline.
+            self.assertEqual(heavy["germlineNt"], heavy["nt"]["VDJRegion"])
             self.assertEqual(heavy["pairStatus"], "Paired")
             self.assertEqual(result["notNumbered"], [])
             self.assertEqual([w["verdict"] for w in result["wells"]], ["Passed"])
@@ -371,3 +378,34 @@ class RegionColumnsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReferenceTrack(unittest.TestCase):
+    """The viewer's mismatch track, filled from the reference instead of the germline."""
+
+    def test_the_track_gives_the_reference_over_the_clones_own_region(self):
+        parent_nt = "AAA" + "CAGGTGCAGCTGGTGGAGTCTGGGGGAGGC"
+        # The clone is the parent without its first codon and with one base changed.
+        clone = list(parent_nt[3:])
+        clone[20] = "A" if clone[20] != "A" else "C"
+        clone = "".join(clone)
+        track = annotate.project_reference(parent_nt, clone)
+        self.assertEqual(len(track), len(clone))
+        # Position 0 of the clone is position 3 of the parent, so the track starts there.
+        self.assertEqual(track, parent_nt[3:3 + len(clone)])
+        differ = [i for i, (a, b) in enumerate(zip(track, clone)) if a != b]
+        self.assertEqual(differ, [20])
+
+    def test_a_region_the_reference_does_not_reach_stays_a_gap(self):
+        parent_nt = "CAGGTGCAGCTGGTGGAGTCTGGGGGAGGC"
+        clone = parent_nt + "GGGGGG"
+        track = annotate.project_reference(parent_nt, clone)
+        self.assertEqual(track, parent_nt + annotate.GERMLINE_GAP * 6)
+
+    def test_a_clone_that_does_not_line_up_gets_no_track(self):
+        self.assertEqual(annotate.project_reference("ACGTACGTACGT", "TTTTTTTTTTTT"), "")
+
+    def test_parent_sequences_are_keyed_by_parent_id(self):
+        self.assertEqual(
+            parent.parent_sequences([{"name": "L1", "vh": "ac gt", "vl": "TTTT"}]),
+            {"L1|VH": "ACGT", "L1|VL": "TTTT"})

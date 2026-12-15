@@ -458,6 +458,17 @@ def project_germline(read, germline, own_vdj, min_overlap=MIN_GERMLINE_NT_OVERLA
     return "".join(out)
 
 
+def project_reference(parent_nt, own_vdj):
+    """The reference over the clone's own VDJRegion, in the germline track's encoding.
+
+    The viewer draws one mismatch track per chain, so a clone with a reference call
+    shows the reference there instead of the germline: for a declared library the
+    reference is what the scientist compares against. `parent_nt` is its own
+    coordinate frame, so it stands in for both arguments of the projection.
+    """
+    return project_germline(parent_nt, parent_nt, own_vdj)
+
+
 def _longest_match_offset(window, own_vdj, min_overlap):
     """The offset that lines a read-coordinate string up with the block's own VDJRegion:
     `own[i]` is `window[i + offset]`. The two are the same molecule, so their longest
@@ -1817,6 +1828,8 @@ def main(argv=None):
     p.add_argument("--parent_variants", required=False, help="mitool variants TSV")
     p.add_argument("--parent_aa_variants", required=False, help="mitool aa-variants TSV")
     p.add_argument("--parent_state_matrix", required=False, help="mitool aa-state-matrix TSV")
+    p.add_argument("--parent_leads", required=False,
+                   help="The references, as the JSON prepare was given")
     p.add_argument("--parent_subregions", required=False,
                    help="The references' named sub-regions, as JSON [{side, name}]")
     p.add_argument("--out_parent_state_tsv", required=False,
@@ -2047,12 +2060,20 @@ def main(argv=None):
     if with_parent:
         calls = parent_calls.read_calls(args.parent_assignments, args.parent_read_ids,
                                         args.parent_variants, args.parent_aa_variants)
+        parent_nt = parent_calls.parent_sequences(
+            json.loads(pathlib.Path(args.parent_leads).read_text())) if args.parent_leads else {}
         for entry in annotations:
             entry["parent"] = calls.get(entry["readId"])
             if parent_calls.fill_from_reference(entry, FEATURES, WHOLE, STATUS_ANNOTATED):
                 placed = ("%s %s %s" % (entry["plate"], entry["well"], entry["declaredChain"])).strip()
                 if placed in not_numbered:
                     not_numbered.remove(placed)
+            reference = parent_nt.get((entry.get("parent") or {}).get("parentId", ""))
+            own_vdj = (entry.get("nt") or {}).get(WHOLE, "")
+            track = project_reference(reference, own_vdj) if reference and own_vdj else ""
+            if track:
+                entry["germlineNt"] = track
+                entry["germlineAa"] = translate_germline(track)
 
     unpaired, mismatched = pair_up(annotations, args.chains_declared)
 

@@ -428,7 +428,7 @@ wf.body(func(args) {
 				saveFile("read_ids.txt").
 				saveFile("parents.fa").
 				printErrStreamToStdout().
-				inMediumQueue().
+				resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
 				run()
 
 			parsed := exec.builder().
@@ -486,6 +486,8 @@ wf.body(func(args) {
 				addFile("lead.variants.tsv", analyzed.getFile("lead.variants.tsv")).
 				addFile("lead.aa-variants.tsv", analyzed.getFile("lead.aa-variants.tsv")).
 				addFile("lead.aa-state-matrix.tsv", analyzed.getFile("lead.aa-state-matrix.tsv")).
+				writeFile("parent_leads.json", args.leads).
+				arg("--parent_leads").arg("parent_leads.json").
 				arg("--parent_assignments").arg("reads.tsv").
 				arg("--parent_read_ids").arg("read_ids.txt").
 				arg("--parent_variants").arg("lead.variants.tsv").

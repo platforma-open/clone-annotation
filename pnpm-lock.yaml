@@ -189,8 +189,8 @@ catalogs:
       specifier: 1.0.1
       version: 1.0.1
     '@platforma-open/milaboratories.software-mitool':
-      specifier: 2.3.1-177-main
-      version: 2.3.1-177-main
+      specifier: 2.3.1-190-main
+      version: 2.3.1-190-main
     '@platforma-open/milaboratories.software-mixcr':
       specifier: 4.7.0-406-develop
       version: 4.7.0-406-develop
@@ -447,7 +447,7 @@ importers:
         version: 1.0.1
       '@platforma-open/milaboratories.software-mitool':
         specifier: 'catalog:'
-        version: 2.3.1-177-main
+        version: 2.3.1-190-main
       '@platforma-open/milaboratories.software-mixcr':
         specifier: 'catalog:'
         version: 4.7.0-406-develop
@@ -2000,8 +2000,8 @@ packages:
   '@platforma-open/milaboratories.software-anarci@1.0.1':
     resolution: {integrity: sha512-Y86dkacjjC/z+NnSUdKBTPfaQ/5lQx9MTH/K7sBynUMthwwfeSyk3UciMni7OVX2Tk7bWgtQiCpsbmecgl1cNA==}
 
-  '@platforma-open/milaboratories.software-mitool@2.3.1-177-main':
-    resolution: {integrity: sha512-O1/ZHb4fybUgAvaWzbqvnGM9kLOLYp8+i2qRCrpeA8rq0pPZr7zduIypFdEn4kwEbayRg+rUgNXsAy3TbPZPPQ==}
+  '@platforma-open/milaboratories.software-mitool@2.3.1-190-main':
+    resolution: {integrity: sha512-e4coA5ssc/2lQ4kpWSX8OVBWXuFPdeOgiou3Nnm9tKp4QF7VzNMcr+8H7Wo9DAD/AH+NfEnRDnv3yVH1lb7CTA==}
 
   '@platforma-open/milaboratories.software-mixcr@4.7.0-406-develop':
     resolution: {integrity: sha512-XbnrDBIZxeK/4x9TACeO7v4mXkuzvMDtdtoqQweIlH+xghsRMiWpx87aQKx1DlgyWVwStL627hTQE8uXHl8TYA==}
@@ -8630,7 +8630,7 @@ snapshots:
 
   '@platforma-open/milaboratories.software-anarci@1.0.1': {}
 
-  '@platforma-open/milaboratories.software-mitool@2.3.1-177-main': {}
+  '@platforma-open/milaboratories.software-mitool@2.3.1-190-main': {}
 
   '@platforma-open/milaboratories.software-mixcr@4.7.0-406-develop': {}
 
