@@ -458,15 +458,57 @@ def project_germline(read, germline, own_vdj, min_overlap=MIN_GERMLINE_NT_OVERLA
     return "".join(out)
 
 
-def project_reference(parent_nt, own_vdj):
+def recount_mixed(entry, sequence, peaks):
+    """Count the double peaks of a chain whose regions a reference just gave it.
+
+    The counts behind the "Mixed sequence" warning are taken while a chain is numbered.
+    A chain the reference rescued was never numbered, so it has none, and a chain
+    numbered only part way still holds the counts of its shorter regions. Either way
+    the well would be judged on regions that are no longer the ones it has, so both are
+    dropped and taken again over what the reference gave. A chain with no trace behind
+    it, such as one read from FASTA, has nothing to count and keeps none.
+    """
+    entry.pop("mixedPositions", None)
+    entry.pop("mixedPositionsDomain", None)
+    reads = [peaks[p] for p in sequence.get("reads", []) if p in peaks]
+    if not reads:
+        return
+    bases = entry.get("nt") or {}
+    for field, region in (("mixedPositions", "CDR3"), ("mixedPositionsDomain", WHOLE)):
+        mixed = mixed_positions(bases.get(region, ""), reads)
+        if mixed is not None:
+            entry[field] = mixed
+
+
+def project_reference(parent_nt, own_vdj, min_overlap=MIN_GERMLINE_NT_OVERLAP):
     """The reference over the clone's own VDJRegion, in the germline track's encoding.
 
     The viewer draws one mismatch track per chain, so a clone with a reference call
     shows the reference there instead of the germline: for a declared library the
-    reference is what the scientist compares against. `parent_nt` is its own
-    coordinate frame, so it stands in for both arguments of the projection.
+    reference is what the scientist compares against.
+
+    The germline track can take its whole frame from one offset, because the read and
+    the block's own region are the same molecule. A clone and its reference are not: a
+    graft carries a long insertion, and one offset would line up the side it was taken
+    from and draw everything past the insertion as mismatched. So the two are matched
+    block by block. A substitution still shows the reference base, which is what the
+    viewer marks; a base the clone inserted has no reference base above it and stays
+    GERMLINE_GAP. Returns "" when too little matches to place the reference at all.
     """
-    return project_germline(parent_nt, parent_nt, own_vdj)
+    if not own_vdj or not parent_nt:
+        return ""
+    opcodes = difflib.SequenceMatcher(
+        None, own_vdj, parent_nt, autojunk=False
+    ).get_opcodes()
+    if sum(i2 - i1 for tag, i1, i2, _, _ in opcodes if tag == "equal") < min_overlap:
+        return ""
+    out = [GERMLINE_GAP] * len(own_vdj)
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag not in ("equal", "replace"):
+            continue
+        for k in range(min(i2 - i1, j2 - j1)):
+            out[i1 + k] = parent_nt[j1 + k]
+    return "".join(out)
 
 
 def _longest_match_offset(window, own_vdj, min_overlap):
@@ -1071,6 +1113,11 @@ PER_SIDE = ["chain", "fileChain", "source", "length", "meanQuality", "regionStat
             "djJunctionLen", "totalAddedNt", "flank5Nt", "flank3Nt", "unusualFlank",
             "segmentsNt", "germlineNt", "germlineAa"]
 
+# The viewer keeps one mismatch track per chain and alphabet, so a clone with a
+# reference call shows the reference in the germline column. Only the column swaps:
+# the annotation keeps both, and AIRR keeps the germline.
+REFERENCE_TRACK = {"germlineNt": "referenceNt", "germlineAa": "referenceAa"}
+
 
 def sides_found(annotations):
     """The sides of a clone that any sequence in the set reads as.
@@ -1104,6 +1151,8 @@ def _side_value(field, entry, sequence):
         return sequence.get(field, "")
     if field == "regionStatus":
         return entry.get("status", "")
+    if field in REFERENCE_TRACK:
+        return entry.get(REFERENCE_TRACK[field]) or entry.get(field, "")
     return entry.get(field, "")
 
 
@@ -2062,18 +2111,25 @@ def main(argv=None):
                                         args.parent_variants, args.parent_aa_variants)
         parent_nt = parent_calls.parent_sequences(
             json.loads(pathlib.Path(args.parent_leads).read_text())) if args.parent_leads else {}
+        by_sequence = {m["id"]: m for m in sequences}
         for entry in annotations:
             entry["parent"] = calls.get(entry["readId"])
             if parent_calls.fill_from_reference(entry, FEATURES, WHOLE, STATUS_ANNOTATED):
                 placed = ("%s %s %s" % (entry["plate"], entry["well"], entry["declaredChain"])).strip()
                 if placed in not_numbered:
                     not_numbered.remove(placed)
+                recount_mixed(entry, by_sequence.get(entry["id"], {}), peaks)
             reference = parent_nt.get((entry.get("parent") or {}).get("parentId", ""))
             own_vdj = (entry.get("nt") or {}).get(WHOLE, "")
             track = project_reference(reference, own_vdj) if reference and own_vdj else ""
             if track:
-                entry["germlineNt"] = track
-                entry["germlineAa"] = translate_germline(track)
+                # Its own field, never germlineNt/germlineAa: AIRR builds
+                # germline_alignment from MiXCR's gene alignments, so writing the
+                # reference into the germline would leave its two germline fields
+                # describing different sequences. The clone columns pick this up
+                # for the viewer's one mismatch track per chain.
+                entry["referenceNt"] = track
+                entry["referenceAa"] = translate_germline(track)
 
     unpaired, mismatched = pair_up(annotations, args.chains_declared)
 

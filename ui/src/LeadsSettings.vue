@@ -11,19 +11,21 @@ import {
   leadIssue,
   leadParts,
   regionRowNames,
+  SCFV_ORDER_OPTIONS,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
+  PlAccordionSection,
+  PlAlert,
   PlBtnGhost,
   PlBtnGroup,
   PlBtnSecondary,
   PlCheckbox,
-  PlSectionSeparator,
   PlTextArea,
   PlTextField,
   PlTooltip,
 } from "@platforma-sdk/ui-vue";
 import RegionTable from "./RegionTable.vue";
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useApp } from "./app";
 
 const app = useApp();
@@ -32,6 +34,10 @@ const app = useApp();
 // covers the moment before the migrated data arrives.
 const leads = computed<Lead[]>(() => app.model.data.leads ?? []);
 const aminoAcid = computed(() => app.model.data.form === "fastaAa");
+
+// Open when there is something to show, so a set with references does not hide it, and a
+// set without one does not take up the panel.
+const sectionOpen = ref(leads.value.length > 0);
 
 function addLead() {
   app.model.data.leads = [
@@ -57,8 +63,35 @@ function startingRows(lead: Lead, field: LeadField, label: string): RegionRow[] 
   const found = detected(lead, label)?.regions;
   if (found) return found.map((r) => ({ name: r.name, length: r.length }));
   const length = cleanLeadSequence(lead[field]).length;
-  const names = regionRowNames(field);
+  const names = regionRowNames(field, heavyFirst(lead, field));
   return names.map((name, i) => ({ name, length: i === names.length - 1 ? length : 0 }));
+}
+
+// The order an scFv table is built in, before it exists. Once it does, the rows carry it.
+const pendingOrder = ref<Record<string, boolean>>({});
+
+function orderKey(lead: Lead, field: LeadField) {
+  return `${lead.name}|${field}`;
+}
+
+function heavyFirst(lead: Lead, field: LeadField): boolean {
+  const rows = lead.regions?.[field];
+  if (rows?.length) return !rows.some((r) => r.name.startsWith("L_FR1"));
+  return pendingOrder.value[orderKey(lead, field)] ?? true;
+}
+
+/** Light-first scFvs exist, and a hand-built table starts heavy-first, so the order has to
+ * be switchable. The lengths belong to positions, not to labels, so only the labels swap:
+ * borders already typed in survive. */
+function setHeavyFirst(lead: Lead, field: LeadField, on: boolean) {
+  pendingOrder.value = { ...pendingOrder.value, [orderKey(lead, field)]: on };
+  const rows = lead.regions?.[field];
+  if (!rows?.length) return;
+  const names = regionRowNames(field, on);
+  lead.regions = {
+    ...(lead.regions ?? {}),
+    [field]: rows.map((r, i) => ({ ...r, name: names[i] ?? r.name })),
+  };
 }
 
 // Switching auto-detection off fills each empty table once, on the user's click, so a
@@ -83,92 +116,101 @@ function sequenceLabel(label: string, required: boolean) {
 </script>
 
 <template>
-  <PlSectionSeparator>References</PlSectionSeparator>
+  <PlAccordionSection v-model="sectionOpen" label="References">
+    <PlAlert v-if="aminoAcid" type="info" :icon="true">
+      Reference comparison needs nucleotide sequences, so an amino-acid set is annotated against
+      germline only.
+    </PlAlert>
 
-  <div v-if="aminoAcid" class="note">
-    Reference comparison needs nucleotide sequences, so an amino-acid set is annotated against
-    germline only.
-  </div>
+    <template v-else>
+      <PlCheckbox :model-value="autoDetect" @update:model-value="setAutoDetect">
+        Auto-detect regions (ANARCI)
+        <PlTooltip class="info" position="top">
+          <template #tooltip>
+            Finds the FR and CDR regions of each reference for you, the way the reads are numbered.
+            If a reference cannot be numbered to FR4, as with a long insert in a CDR, the run stops
+            with a message: turn this off and set the regions by hand. The tables start from what
+            ANARCI found.
+          </template>
+        </PlTooltip>
+      </PlCheckbox>
 
-  <template v-else>
-    <div class="note">
-      Each clone is also compared to the reference it matches best. Paste the nucleotide sequence of
-      the variable domain only: a read must cover the whole sequence to be compared.
-    </div>
-
-    <PlCheckbox :model-value="autoDetect" @update:model-value="setAutoDetect">
-      Auto-detect regions (ANARCI)
-      <PlTooltip class="info" position="top">
-        <template #tooltip>
-          Finds the FR and CDR regions of each reference for you, the way the reads are numbered. If
-          a reference cannot be numbered to FR4, as with a long insert in a CDR, the run stops with
-          a message: turn this off and set the regions by hand. The tables start from what ANARCI
-          found.
-        </template>
-      </PlTooltip>
-    </PlCheckbox>
-
-    <div v-for="(lead, index) in leads" :key="index" class="lead">
-      <div class="lead-head">
-        <PlTextField
-          v-model="lead.name"
-          label="Reference name"
-          :error="leadIssue(lead, !autoDetect)"
-        />
-        <PlBtnGhost icon="delete-bin" @click="removeLead(index)" />
-      </div>
-      <PlBtnGroup
-        :model-value="lead.form ?? 'chains'"
-        :options="LEAD_FORM_OPTIONS"
-        @update:model-value="(form: LeadForm) => (lead.form = form)"
-      />
-      <template v-for="part in leadParts(lead)" :key="part.field">
-        <PlTextArea
-          v-model="lead[part.field]"
-          :label="sequenceLabel(part.label, part.required)"
-          :rows="4"
-        />
-        <div v-if="autoDetect && detected(lead, part.label)?.error" class="warning">
-          {{ part.label }}: {{ detected(lead, part.label)?.error }}. The run will stop. Turn off
-          auto-detection to set its regions by hand.
-        </div>
-        <template v-if="!autoDetect && cleanLeadSequence(lead[part.field])">
-          <RegionTable
-            v-if="lead.regions?.[part.field]?.length"
-            :lead="lead"
-            :field="part.field"
-            :label="part.label"
-            :sequence="cleanLeadSequence(lead[part.field])"
-            :detected="detected(lead, part.label)?.regions"
-          />
-          <PlBtnGhost
-            v-else
-            @click.prevent="
-              lead.regions = {
-                ...(lead.regions ?? {}),
-                [part.field]: startingRows(lead, part.field, part.label),
-              }
-            "
+      <div v-for="(lead, index) in leads" :key="index" class="lead">
+        <div class="lead-head">
+          <PlTextField
+            v-model="lead.name"
+            label="Reference name"
+            :error="leadIssue(lead, !autoDetect)"
           >
-            Set {{ part.label }} regions
-          </PlBtnGhost>
+            <template #tooltip>
+              Each clone is also compared to the reference it matches best. This name labels that
+              reference in the results.
+            </template>
+          </PlTextField>
+          <PlBtnGhost icon="delete-bin" @click="removeLead(index)" />
+        </div>
+        <PlBtnGroup
+          :model-value="lead.form ?? 'chains'"
+          :options="LEAD_FORM_OPTIONS"
+          @update:model-value="(form: LeadForm) => (lead.form = form)"
+        />
+        <template v-for="part in leadParts(lead)" :key="part.field">
+          <PlTextArea
+            v-model="lead[part.field]"
+            :label="sequenceLabel(part.label, part.required)"
+            :rows="4"
+          >
+            <template #tooltip>
+              Paste the nucleotide sequence of the variable domain only. A read must cover the whole
+              sequence for the clone to be compared against it.
+            </template>
+          </PlTextArea>
+          <PlAlert v-if="autoDetect && detected(lead, part.label)?.error" type="warn" :icon="true">
+            {{ part.label }}: {{ detected(lead, part.label)?.error }}. The run will stop. Turn off
+            auto-detection to set its regions by hand.
+          </PlAlert>
+          <template v-if="!autoDetect && cleanLeadSequence(lead[part.field])">
+            <PlBtnGroup
+              v-if="part.field === 'scfv' && !detected(lead, part.label)?.regions"
+              :model-value="heavyFirst(lead, part.field)"
+              :options="SCFV_ORDER_OPTIONS"
+              label="Domain order"
+              @update:model-value="(on: boolean) => setHeavyFirst(lead, part.field, on)"
+            >
+              <template #tooltip>
+                Which domain the construct reads first. The region names follow it, so set it before
+                typing the borders. Changing it renames the rows and keeps the lengths.
+              </template>
+            </PlBtnGroup>
+            <RegionTable
+              v-if="lead.regions?.[part.field]?.length"
+              :lead="lead"
+              :field="part.field"
+              :label="part.label"
+              :sequence="cleanLeadSequence(lead[part.field])"
+              :detected="detected(lead, part.label)?.regions"
+            />
+            <PlBtnGhost
+              v-else
+              @click.prevent="
+                lead.regions = {
+                  ...(lead.regions ?? {}),
+                  [part.field]: startingRows(lead, part.field, part.label),
+                }
+              "
+            >
+              Set {{ part.label }} regions
+            </PlBtnGhost>
+          </template>
         </template>
-      </template>
-    </div>
+      </div>
 
-    <PlBtnSecondary icon="add" @click="addLead">Add reference</PlBtnSecondary>
-  </template>
+      <PlBtnSecondary icon="add" @click="addLead">Add reference</PlBtnSecondary>
+    </template>
+  </PlAccordionSection>
 </template>
 
 <style scoped>
-.warning {
-  color: var(--txt-error);
-  font-size: 12px;
-}
-.note {
-  color: var(--txt-03);
-  font-size: 13px;
-}
 .lead {
   display: flex;
   flex-direction: column;
@@ -184,6 +226,12 @@ function sequenceLabel(label: string, required: boolean) {
 }
 .lead-head > :first-child {
   flex: 1;
+}
+/* A textarea's top padding scrolls away with its content, so a scrolled sequence runs under
+   the floating label. A transparent top border holds the same gap and never scrolls. */
+.lead :deep(.ui-text-area textarea) {
+  padding-top: 0;
+  border-top: 10px solid transparent;
 }
 /* The group capitalises its options, which turns "scFv" into "ScFv". */
 .lead :deep(.pl-btn-group__option) {

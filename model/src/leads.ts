@@ -27,6 +27,13 @@ export type Lead = {
   regions?: Partial<Record<LeadField, RegionRow[]>>;
 };
 
+/** Which domain an scFv reads first. ANARCI reports the real order; a table set by hand
+ * has to be told, because both constructs are built and the lengths alone cannot say. */
+export const SCFV_ORDER_OPTIONS = [
+  { label: "Heavy first", value: true },
+  { label: "Light first", value: false },
+] as const;
+
 export const LEAD_FORM_OPTIONS = [
   { label: "VH + VL", value: "chains" },
   { label: "scFv", value: "scfv" },

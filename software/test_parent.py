@@ -269,8 +269,9 @@ class AnnotateWithReferenceTest(unittest.TestCase):
             result = json.loads((d / "annotation.json").read_text())
             heavy = next(a for a in result["annotations"] if a["id"] == "m0")
             self.assertEqual(heavy["status"], parent.FROM_REFERENCE)
-            # The mismatch track carries the reference, not the germline.
-            self.assertEqual(heavy["germlineNt"], heavy["nt"]["VDJRegion"])
+            # The reference track is its own field, so AIRR's germline stays untouched.
+            self.assertEqual(heavy["referenceNt"], heavy["nt"]["VDJRegion"])
+            self.assertNotIn("germlineNt", heavy)
             self.assertEqual(heavy["pairStatus"], "Paired")
             self.assertEqual(result["notNumbered"], [])
             self.assertEqual([w["verdict"] for w in result["wells"]], ["Passed"])
@@ -278,6 +279,8 @@ class AnnotateWithReferenceTest(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["heavy_regionStatus"], parent.FROM_REFERENCE)
             self.assertEqual(rows[0]["heavy_aa_VDJRegion"], "EVQL")
+            # The clone column the viewer reads shows the reference in the germline slot.
+            self.assertEqual(rows[0]["heavy_germlineNt"], heavy["nt"]["VDJRegion"])
             self.assertEqual(rows[0]["heavy_parent_lead"], "L1")
             self.assertEqual(rows[0]["heavy_parent_aaMutations"], "SV4L")
             self.assertEqual(rows[0]["light_parent_lead"], "L1")
@@ -376,8 +379,49 @@ class RegionColumnsTest(unittest.TestCase):
         self.assertEqual(cells[7:9], ["GCG", "A"])
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+class RescuedChainQc(unittest.TestCase):
+    """The double-peak counts behind the "Mixed sequence" warning, for a chain whose
+    regions a reference gave it after numbering had already failed."""
+
+    # The read: its bases, and the indexes where the trace shows a second peak.
+    READ = {"bases": "AAACCCGGGTTTACGTACGTACGT", "mixed": [3, 4, 5, 12]}
+    PEAKS = {"r1": READ}
+    SEQUENCE = {"reads": ["r1"]}
+
+    def entry(self, **nt):
+        return {"id": "s1", "nt": nt}
+
+    def test_a_rescued_chain_is_counted_over_the_regions_it_now_has(self):
+        entry = self.entry(CDR3="CCC", VDJRegion="AAACCCGGGTTT")
+        annotate.recount_mixed(entry, self.SEQUENCE, self.PEAKS)
+        # CCC sits at 3..5 and every base of it is mixed; the domain adds nothing else.
+        self.assertEqual(entry["mixedPositions"], 3)
+        self.assertEqual(entry["mixedPositionsDomain"], 3)
+
+    def test_counts_from_the_shorter_regions_are_dropped(self):
+        entry = self.entry(CDR3="GGG", VDJRegion="CCCGGG")
+        entry["mixedPositions"] = 99
+        entry["mixedPositionsDomain"] = 99
+        annotate.recount_mixed(entry, self.SEQUENCE, self.PEAKS)
+        # GGG is at 6..8, none of them mixed; CCCGGG covers 3..8, so three are.
+        self.assertEqual(entry["mixedPositions"], 0)
+        self.assertEqual(entry["mixedPositionsDomain"], 3)
+
+    def test_a_chain_with_no_trace_keeps_no_counts(self):
+        entry = self.entry(CDR3="CCC", VDJRegion="AAACCCGGGTTT")
+        entry["mixedPositions"] = 99
+        annotate.recount_mixed(entry, {"reads": []}, {})
+        self.assertNotIn("mixedPositions", entry)
+        self.assertNotIn("mixedPositionsDomain", entry)
+
+    def test_a_rescued_chain_can_now_raise_the_mixed_warning(self):
+        read = {"bases": "A" * 40, "mixed": list(range(20))}
+        entry = {"id": "s1", "status": parent.FROM_REFERENCE, "domainComplete": True,
+                 "nt": {"CDR3": "A" * 20, "VDJRegion": "A" * 20}}
+        annotate.recount_mixed(entry, {"reads": ["r1"]}, {"r1": read})
+        _failed, warning = annotate.chain_reasons(entry)
+        self.assertIn("Mixed sequence", warning)
 
 
 class ReferenceTrack(unittest.TestCase):
@@ -402,6 +446,28 @@ class ReferenceTrack(unittest.TestCase):
         track = annotate.project_reference(parent_nt, clone)
         self.assertEqual(track, parent_nt + annotate.GERMLINE_GAP * 6)
 
+    def test_an_insertion_does_not_shift_the_reference_past_it(self):
+        parent_nt = "CAGGTGCAGCTGGTGGAGTCTGGGGGAGGCTTGGTACAG"
+        insert = "AAATTTCCCGGGAAATTTCCCGGG"
+        clone = parent_nt[:18] + insert + parent_nt[18:]
+        track = annotate.project_reference(parent_nt, clone)
+        self.assertEqual(len(track), len(clone))
+        # Only the grafted bases lack a reference base above them, and every reference
+        # base is placed once, in order. Where the insert meets the parent the two share
+        # bases, so which side of the join a base falls on is the aligner's to choose.
+        self.assertEqual(track.count(annotate.GERMLINE_GAP), len(insert))
+        self.assertEqual(track.replace(annotate.GERMLINE_GAP, ""), parent_nt)
+        # The whole point: nothing past the insertion is shifted, so nothing there reads
+        # as a mismatch. One offset for the clone would have moved all of it.
+        placed = [(a, b) for a, b in zip(track, clone) if a != annotate.GERMLINE_GAP]
+        self.assertTrue(all(a == b for a, b in placed))
+
+    def test_a_substitution_still_shows_the_reference_base(self):
+        parent_nt = "CAGGTGCAGCTGGTGGAGTCTGGGGGAGGCTTGGTACAG"
+        clone = parent_nt[:20] + ("A" if parent_nt[20] != "A" else "C") + parent_nt[21:]
+        track = annotate.project_reference(parent_nt, clone)
+        self.assertEqual(track, parent_nt)
+
     def test_a_clone_that_does_not_line_up_gets_no_track(self):
         self.assertEqual(annotate.project_reference("ACGTACGTACGT", "TTTTTTTTTTTT"), "")
 
@@ -409,3 +475,6 @@ class ReferenceTrack(unittest.TestCase):
         self.assertEqual(
             parent.parent_sequences([{"name": "L1", "vh": "ac gt", "vl": "TTTT"}]),
             {"L1|VH": "ACGT", "L1|VL": "TTTT"})
+
+if __name__ == "__main__":
+    unittest.main()
