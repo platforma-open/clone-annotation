@@ -1,1 +1,3 @@
-# Standard library only.
+# edlib: CDR3 edit distances, edit paths and the rescue's infix search
+# (many_reads.py).
+edlib==1.3.9.post1

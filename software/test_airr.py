@@ -20,7 +20,7 @@ SRC = os.path.join(HERE, "src")
 sys.path.insert(0, SRC)
 
 import airr  # noqa: E402
-from annotate import reverse_complement  # noqa: E402
+from annotate import MIXCR_FIELDS, reverse_complement  # noqa: E402
 from regions import CONSERVED, junction  # noqa: E402
 
 FAILURES = []
@@ -220,10 +220,13 @@ def run_annotate(work, sequences, anarci_rows, mixcr_rows, extra=(), scheme="img
                 handle.write(">%s\n%s\n" % (s["id"], s["nt"]))
     mixcr = os.path.join(work, "alignments.tsv")
     with open(mixcr, "w") as handle:
-        handle.write("descrsR1\ttopChains\tbestVHit\tbestDHit\tbestJHit\t"
-                     "bestVAlignment\tbestDAlignment\tbestJAlignment\ttargetSequences\n")
+        header = ["descrsR1", "topChains", "bestVHit", "bestDHit", "bestJHit",
+                  "bestVAlignment", "bestDAlignment", "bestJAlignment", "targetSequences"]
+        # annotate.py stops on a missing MiXCR column, so the rest are there and empty.
+        header += [c for c in MIXCR_FIELDS.values() if c not in header]
+        handle.write("\t".join(header) + "\n")
         for r in mixcr_rows:
-            handle.write("\t".join(r) + "\n")
+            handle.write("\t".join(r + [""] * (len(header) - len(r))) + "\n")
     out_airr = os.path.join(work, "airr.tsv")
     subprocess.run(
         [sys.executable, os.path.join(SRC, "annotate.py"),
@@ -257,6 +260,60 @@ def write_properties(work, name, by_well):
     values = {"P1\u0000" + well: v for well, v in by_well.items()}
     json.dump([{"name": name, "type": "Double", "values": values}], open(path, "w"))
     return path
+
+
+def test_a_many_reads_set_exports_its_call_and_its_side_panel_file():
+    """A nanopore side takes its bases from the called consensus, not from a record of
+    its own name, in the AIRR file and in the reference call alike."""
+    work = tempfile.mkdtemp()
+    side = {"id": "m0", "plate": "P1", "well": "A1", "chain": "", "source": "consensus",
+            "side": "heavy", "sideTag": "H", "sideReads": {"heavy": 20}, "pairKey": "P1\u0000A1",
+            "candidates": [{"id": "m0_c1", "readSupport": 18, "side": "heavy", "locus": "IGH",
+                            "length": len(READ), "meanQuality": 30}]}
+    empty = {"id": "m1", "plate": "P1", "well": "A2", "chain": "", "source": "none",
+             "pairKey": "P1\u0000A2", "candidates": []}
+    with open(os.path.join(work, "ids.txt"), "w") as handle:
+        handle.write("m0_c1\n")
+    tables = {
+        "assign.tsv": [["readIndex", "status", "parentId", "variantKey", "strand", "aaVariantKey"],
+                       ["0", "InVariant", "L1|VH", "k1", "forward", "aa1"]],
+        "nt.tsv": [["variantKey", "parentId", "mutations", "mutationCount", "ntSequence",
+                    "frameShift"], ["k1", "L1|VH", "SA10C", "1", DOMAIN, "false"]],
+        "aa.tsv": [["aaVariantKey", "parentId", "mutations", "mutationCount", "aaSequence"],
+                   ["aa1", "L1|VH", "SV4L", "1", "EVQL"]],
+        "state.tsv": [["variantKey", "parentId", "position", "state"],
+                      ["aa1", "L1|VH", "1", "E"]],
+    }
+    for name, lines in tables.items():
+        with open(os.path.join(work, name), "w") as handle:
+            handle.write("".join("\t".join(line) + "\n" for line in lines))
+    json.dump([{"name": "L1", "vh": DOMAIN}], open(os.path.join(work, "leads.json"), "w"))
+    # The consensus record is in the FASTA under its own name.
+    fasta = os.path.join(work, "nucleotide.fasta")
+    with open(fasta, "w") as handle:
+        handle.write(">m0_c1\n%s\n" % READ)
+    at = lambda name: os.path.join(work, name)
+    rows = run_annotate(
+        work, [side, empty], [("m0_c1|0", 1)], [mixcr_row("m0_c1")],
+        ["--sequences", fasta, "--multi-consensus", "--pair-by-side",
+         "--out_consensuses", at("consensuses.json"), "--out_clones_tsv", at("clones.tsv"),
+         "--parent_leads", at("leads.json"), "--parent_assignments", at("assign.tsv"),
+         "--parent_read_ids", at("ids.txt"), "--parent_variants", at("nt.tsv"),
+         "--parent_aa_variants", at("aa.tsv"), "--parent_state_matrix", at("state.tsv"),
+         "--out_parent_state_tsv", at("parent_state.tsv")],
+    )
+    check("one clone", len(rows), 1)
+    check("the called consensus's bases", rows[0]["sequence"], READ)
+    check("its junction", rows[0]["junction"], nt_of(104, 118))
+    check("its V alignment", rows[0]["v_call"], "IGHV3-23*00")
+    clone = next(csv.DictReader(open(at("clones.tsv")), delimiter="\t"))
+    check("its reference", clone["heavy_parent_lead"], "L1")
+    check("its mutations", clone["heavy_parent_aaMutations"], "SV4L")
+    listed = json.load(open(at("consensuses.json")))
+    check("every sequence is listed", [e["id"] for e in listed], ["m0", "m1"])
+    check("the call is Main", [r["type"] for r in listed[0]["consensusList"]], ["Main"])
+    check("an empty well keeps its reason", listed[1]["callReasons"], ["No consensus"])
+    check("no bases in the panel file", "nt" in listed[0], False)
 
 
 def test_the_export_writes_the_clones_table_rows():

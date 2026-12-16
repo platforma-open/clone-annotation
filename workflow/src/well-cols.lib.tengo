@@ -1,3 +1,5 @@
+sequenceCols := import(":sequence-cols")
+
 // The p-column shape of the plate map: one row per well of every plate, keyed by
 // plate, row and column. The heatmap takes its X and Y only from the value's own
 // axes, so the row and the column are axes rather than columns.
@@ -25,6 +27,19 @@ SIDE_FIELDS := [
 	{ field: "mixedPositions", type: "Long", label: "Mixed Positions in CDR3" }
 ]
 
+// A many-reads set (nanopore): the call's share, the consensuses and the quality of
+// the reads used, per side; the quality and median length of all the well's reads,
+// every file together, once per well.
+SIDE_FIELDS_MANY_READS := [
+	{ field: "callShare", type: "Double", label: "Share of Main Consensus" },
+	{ field: "consensuses", type: "Long", label: "Consensuses" },
+	{ field: "usedMeanQuality", type: "Double", label: "Mean Quality of Used Reads" }
+]
+WELL_FIELDS_MANY_READS := [
+	{ field: "meanReadQuality", type: "Double", label: "Mean Read Quality" },
+	{ field: "medianReadLength", type: "Long", label: "Median Read Length" }
+]
+
 col := func(column, valueType, label, extra) {
 	annotations := { "pl7.app/label": label }
 	for k, v in extra {
@@ -42,7 +57,8 @@ col := func(column, valueType, label, extra) {
 }
 
 // `sides` lists the sides the set has sequences for. Undefined means both.
-settings := func(properties, sides) {
+settings := func(properties, sides, ...opts) {
+	manyReads := len(opts) > 0 ? opts[0] : false
 	if is_undefined(sides) {
 		sides = ["heavy", "light"]
 	}
@@ -57,7 +73,26 @@ settings := func(properties, sides) {
 	for side in sides {
 		title := side == "heavy" ? "Heavy" : "Light"
 		for f in SIDE_FIELDS {
-			columns = append(columns, col(side + "_" + f.field, f.type, title + " " + f.label, {}))
+			label := f.label
+			if manyReads {
+				if sequenceCols.SANGER_ONLY[f.field] {
+					continue
+				}
+				if !is_undefined(sequenceCols.CONSENSUS_LABELS[f.field]) {
+					label = sequenceCols.CONSENSUS_LABELS[f.field]
+				}
+			}
+			columns = append(columns, col(side + "_" + f.field, f.type, title + " " + label, {}))
+		}
+		if manyReads {
+			for f in SIDE_FIELDS_MANY_READS {
+				columns = append(columns, col(side + "_" + f.field, f.type, title + " " + f.label, {}))
+			}
+		}
+	}
+	if manyReads {
+		for f in WELL_FIELDS_MANY_READS {
+			columns = append(columns, col(f.field, f.type, f.label, {}))
 		}
 	}
 	if !is_undefined(properties) {

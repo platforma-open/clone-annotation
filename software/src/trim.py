@@ -13,22 +13,9 @@ Usage: trim.py --sequences sequences.fasta --csv_h anarci_H.csv --csv_kl anarci_
 """
 import argparse
 
-from annotate import BUCKETS, SCFV_ID_SEP, read_anarci, read_fasta, reverse_complement, scfv_split
-from regions import SCHEMES, _is_gap
-
-# Keep a few codons past each end of the numbered domain, so MiXCR aligns V from its start
-# and J to its end while the constant-region tail that derails V is gone.
-MARGIN_NT = 9
-
-
-def domain_nt_span(frame, start, residues):
-    """The nucleotides the numbered domain spans on the strand, as (first, last).
-
-    The protein ANARCI numbered begins at nucleotide `frame % 3`; its residue `i` is the
-    codon at `offset + 3 * i`. The domain runs from `start` for as many residues as number."""
-    count = sum(1 for r in residues if not _is_gap(r))
-    offset = frame % 3
-    return offset + 3 * start, offset + 3 * (start + count)
+from annotate import (BUCKETS, MARGIN_NT, SCFV_ID_SEP, domain_nt_span, read_anarci, read_fasta,
+                      reverse_complement, scfv_split)
+from regions import SCHEMES
 
 
 def trim(nucleotide, best):

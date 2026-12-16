@@ -59,18 +59,25 @@ export type SelectionGroups = {
 
 // The same well and direction rules the workflow gets, so A1 + F and A01 + fwd
 // show as the one read they become.
-function identity(m: PathPatternMatch): string {
-  const direction = m.direction ? (readEnd(m.direction.value) ?? m.direction.value) : "";
+/** The pool a many-reads set (nanopore) reads a file into, keyed as the workflow
+ * pools it: plate, name, the well normalised as the model passes it, and chain. */
+export function poolKey(m: PathPatternMatch): string {
   return [
     m.plate?.value ?? "",
     m.name?.value ?? "",
     m.well ? normalizeWell(m.well.value) : "",
     m.chain?.value ?? "",
-    direction,
   ].join("\u0000");
 }
 
-export function groupSelection(files: SelectedFile[]): SelectionGroups {
+function identity(m: PathPatternMatch): string {
+  const direction = m.direction ? (readEnd(m.direction.value) ?? m.direction.value) : "";
+  return [poolKey(m), direction].join("\u0000");
+}
+
+// `pooled`: a many-reads set (nanopore) pools every file of a well and chain, so
+// files sharing an identity are not a clash; the pattern checks name those wells.
+export function groupSelection(files: SelectedFile[], pooled = false): SelectionGroups {
   const byIdentity = new Map<string, SelectedFile[]>();
   const byReason = new Map<string | undefined, SelectedFile[]>();
   const add = <K>(map: Map<K, SelectedFile[]>, key: K, f: SelectedFile) => {
@@ -83,6 +90,15 @@ export function groupSelection(files: SelectedFile[]): SelectionGroups {
     else add(byReason, f.reason, f);
   }
   const groups = [...byIdentity.values()];
+  if (pooled) {
+    return {
+      collisions: [],
+      unmatched: [...byReason]
+        .map(([reason, files]) => ({ reason, files }))
+        .sort((a, b) => b.files.length - a.files.length),
+      matched: groups.flat(),
+    };
+  }
   return {
     collisions: groups.filter((g) => g.length > 1),
     unmatched: [...byReason]
@@ -99,6 +115,35 @@ function examples(values: string[], n = 3): string {
 function wellName(m: PathPatternMatch): string {
   const well = m.well?.value ?? m.name?.value ?? "";
   return m.plate ? `${m.plate.value} ${well}` : well;
+}
+
+/**
+ * For a many-reads set (nanopore): the wells, per declared chain, that the pattern
+ * gives more than one file. Every file of a well (and chain) is pooled into one set
+ * of consensus sequences. Shown with the pattern checks: pooling is usually
+ * intended, but it is also what a pattern that misses the part telling two wells
+ * apart looks like.
+ */
+export function pooledFiles(files: SelectedFile[]): string | undefined {
+  const counts = new Map<string, number>();
+  const labels = new Map<string, string>();
+  for (const f of files) {
+    if (!f.match) continue;
+    const key = poolKey(f.match);
+    if (!labels.has(key)) {
+      labels.set(key, [wellName(f.match), f.match.chain?.value].filter(Boolean).join(" "));
+    }
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  // Compared by code unit, so the examples come out in the same order everywhere.
+  const pooled = [...counts]
+    .filter(([, n]) => n > 1)
+    .map(([key, n]) => [labels.get(key) ?? "", n] as const)
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  if (pooled.length === 0) return undefined;
+  return `${pooled.length} ${pooled.length === 1 ? "well has" : "wells have"} more than one file. Their reads are pooled into one set of consensus sequences per well, for example ${examples(
+    pooled.map(([label, n]) => `${label} (${n} files)`),
+  )}.`;
 }
 
 /**

@@ -1,4 +1,5 @@
 help := import(":result-help")
+sequenceCols := import(":sequence-cols")
 
 // The p-column shape of the pair table: one row per well, its two chains
 // side by side.
@@ -78,6 +79,9 @@ settings := func(sides, ...opts) {
 	// An amino-acid set has no nucleotide and no MiXCR germline, so the gene and
 	// nt columns are left out.
 	aminoAcid := len(opts) > 0 ? opts[0] : false
+	// A many-reads (nanopore) side is a consensus: its labels and help are the
+	// Sequences table's, and the Sanger-only fields are left out.
+	manyReads := len(opts) > 1 && opts[1] == true
 
 	columns := [
 		col("plate", "String", "Plate"),
@@ -93,8 +97,18 @@ settings := func(sides, ...opts) {
 			if aminoAcid && isGene[f] == true {
 				continue
 			}
-			columns = append(columns,
-				col(side + "_" + f, TYPES[f], title + " " + LABELS[f]))
+			if manyReads && sequenceCols.SANGER_ONLY[f] {
+				continue
+			}
+			label := LABELS[f]
+			if manyReads && !is_undefined(sequenceCols.CONSENSUS_LABELS[f]) {
+				label = sequenceCols.CONSENSUS_LABELS[f]
+			}
+			c := col(side + "_" + f, TYPES[f], title + " " + label)
+			if manyReads && !is_undefined(help.CONSENSUS_SIDE[f]) {
+				c.spec.annotations["pl7.app/description"] = help.CONSENSUS_SIDE[f]
+			}
+			columns = append(columns, c)
 		}
 		for f in FEATURES {
 			columns = append(columns,

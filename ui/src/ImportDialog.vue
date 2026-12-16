@@ -4,9 +4,12 @@ import type {
   InputForm,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
+  defaultQualityThreshold,
   DEFAULT_NAME,
   FILE_SHAPE_OPTIONS,
+  fileShapesFor,
   INPUT_FORM_OPTIONS,
+  isManyReadsForm,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   PlBtnGhost,
@@ -25,7 +28,7 @@ import ParsedFilesList from "./ParsedFilesList.vue";
 import FieldValues from "./FieldValues.vue";
 import PatternBuilder from "./PatternBuilder.vue";
 import PatternHelp from "./PatternHelp.vue";
-import { checkSelection, summarizeFields } from "./selection_summary";
+import { checkSelection, pooledFiles, summarizeFields } from "./selection_summary";
 import {
   ALL_EXTENSIONS,
   compilePattern,
@@ -55,7 +58,12 @@ let imported = false;
 const draft = reactive({
   name: app.model.data.name || DEFAULT_NAME,
   form: (app.model.data.form ?? "trace") as InputForm,
-  fileShape: app.model.data.fileShape as "perFile" | "combined" | undefined,
+  // The pick the scientist makes for a FASTA or FASTQ set. A nanopore set's
+  // shape is fixed, so it does not carry over into a switch to another form.
+  fileShape: (app.model.data.fileShape === "manyReads" ? undefined : app.model.data.fileShape) as
+    | "perFile"
+    | "combined"
+    | undefined,
   pattern: app.model.data.namePattern ?? "",
   files: [...(app.model.data.traceFiles ?? [])],
   filePickerOpen: true,
@@ -72,17 +80,24 @@ const example = computed(() => {
       ? "{{Name}}_{{Chain}}"
       : `{{Plate}}/{{Well}}_{{Chain}}${ext}`;
   }
+  if (isManyReadsForm(draft.form)) return "{{Plate}}/{{Well}}_{{Chain}}.fastq";
   return "{{Plate}}_{{Chain}}_{{Direction}}_{{Well}}.ab1";
 });
 
 const isCombined = computed(() => isMultiRecordForm(draft.form) && draft.fileShape === "combined");
 
-// The dropdown stays on screen for traces, so the row does not reflow when the
-// input type changes. A trace is always one per file, so it shows that, locked.
+// The formats this input type can be read in. A trace has one (one file per clone)
+// and a nanopore type has one (many reads per clone); both show it, locked.
+const fileShapeOptions = computed(() =>
+  FILE_SHAPE_OPTIONS.filter((o) => fileShapesFor(draft.form).includes(o.value)),
+);
+
+// The dropdown stays on screen for every type, so the row does not reflow when the
+// input type changes.
 const fileShapeShown = computed({
-  get: () => (isMultiRecordForm(draft.form) ? draft.fileShape : "perFile"),
+  get: () => (isMultiRecordForm(draft.form) ? draft.fileShape : fileShapesFor(draft.form)[0]),
   set: (v) => {
-    if (isMultiRecordForm(draft.form)) draft.fileShape = v;
+    if (isMultiRecordForm(draft.form)) draft.fileShape = v as "perFile" | "combined";
   },
 });
 
@@ -156,9 +171,13 @@ const fields = computed(() =>
   compiled.value.pattern ? summarizeFields(parsed.value, compiled.value.pattern) : [],
 );
 
-const warnings = computed(() =>
-  compiled.value.pattern ? checkSelection(parsed.value, compiled.value.pattern) : [],
-);
+// A nanopore set pools every file of a well (and chain); the wells that touches are
+// listed with the other checks.
+const warnings = computed(() => {
+  if (!compiled.value.pattern) return [];
+  const pooled = isManyReadsForm(draft.form) ? pooledFiles(parsed.value) : undefined;
+  return [...checkSelection(parsed.value, compiled.value.pattern), ...(pooled ? [pooled] : [])];
+});
 
 const canImport = computed(
   () =>
@@ -188,9 +207,16 @@ function doImport() {
   // The close watcher must not roll back once the set is actually imported.
   imported = true;
   app.model.data.name = draft.name.trim();
+  // A new input type starts at its own quality threshold
+  if (draft.form !== saved.form || app.model.data.qualityThreshold === undefined) {
+    app.model.data.qualityThreshold = defaultQualityThreshold(draft.form);
+  }
   app.model.data.form = draft.form;
-  // Only a FASTA or FASTQ set can be combined; a trace is one record per file.
-  app.model.data.fileShape = isMultiRecordForm(draft.form) ? draft.fileShape : "perFile";
+  // Only a FASTA or FASTQ set can be combined; a trace is one record per file and a
+  // nanopore set many reads of one clone per file.
+  app.model.data.fileShape = isMultiRecordForm(draft.form)
+    ? draft.fileShape
+    : fileShapesFor(draft.form)[0];
   app.model.data.namePattern = draft.pattern;
   app.model.data.traceFiles = draft.files;
   draft.formOpen = false;
@@ -225,13 +251,15 @@ function doImport() {
         <template #tooltip>
           What kind of sequence files you are loading; all of them are read as this one type. A
           Sanger trace is a chromatogram from Sanger sequencing. FASTA holds plain sequences,
-          nucleotide or amino acid. FASTQ holds reads with a quality score for each base.
+          nucleotide or amino acid. FASTQ holds reads with a quality score for each base. FASTQ,
+          nanopore holds many Nanopore reads of one clone per file, which the block builds into
+          consensus sequences.
         </template>
       </PlDropdown>
       <PlDropdown
         v-model="fileShapeShown"
-        :disabled="!isMultiRecordForm(draft.form)"
-        :options="FILE_SHAPE_OPTIONS"
+        :disabled="fileShapeOptions.length < 2"
+        :options="fileShapeOptions"
         :required="true"
         label="File format"
         :style="{ flexBasis: '220px', flexShrink: 0 }"
@@ -239,7 +267,8 @@ function doImport() {
         <template #tooltip>
           How your sequences are stored. Choose "One sequence per file" when each file holds a
           single sequence. Choose "Multi sequence file" when one file holds many sequences, each
-          with its own header line.
+          with its own header line. "Many reads per clone" is the only format of the nanopore type:
+          each file holds many reads of one clone.
         </template>
       </PlDropdown>
     </PlRow>
@@ -272,7 +301,12 @@ function doImport() {
       </ul>
     </div>
 
-    <ParsedFilesList :items="parsed" :unit="isCombined ? 'header' : 'file'" @remove="removeFiles" />
+    <ParsedFilesList
+      :items="parsed"
+      :unit="isCombined ? 'header' : 'file'"
+      :pooled="isManyReadsForm(draft.form)"
+      @remove="removeFiles"
+    />
 
     <PlBtnSecondary @click="() => (draft.filePickerOpen = true)">+ add more files</PlBtnSecondary>
 
