@@ -1,5 +1,16 @@
 # @platforma-open/milaboratories.clone-annotation.workflow
 
+## 1.5.0
+
+### Minor Changes
+
+- 7e59799: Support synthetic parent annotation
+
+### Patch Changes
+
+- Updated dependencies [7e59799]
+  - @platforma-open/milaboratories.clone-annotation.software@1.5.0
+
 ## 1.4.0
 
 ### Minor Changes

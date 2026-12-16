@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.clone-annotation.model
 
+## 1.5.0
+
+### Minor Changes
+
+- 7e59799: Support synthetic parent annotation
+
 ## 1.4.0
 
 ### Minor Changes
