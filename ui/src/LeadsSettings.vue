@@ -12,6 +12,7 @@ import {
   leadParts,
   regionRowNames,
   SCFV_ORDER_OPTIONS,
+  scfvHeavyFirst,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   PlAccordionSection,
@@ -36,8 +37,14 @@ const leads = computed<Lead[]>(() => app.model.data.leads ?? []);
 const aminoAcid = computed(() => app.model.data.form === "fastaAa");
 
 // Open when there is something to show, so a set with references does not hide it, and a
-// set without one does not take up the panel.
-const sectionOpen = ref(leads.value.length > 0);
+// set without one does not take up the panel. Read on every render, not once: a saved
+// project has no leads for the moment before its data arrives, and a section that settled
+// on that moment would stay shut over a reference the scientist has already entered.
+const openedByUser = ref<boolean | undefined>(undefined);
+const sectionOpen = computed({
+  get: () => openedByUser.value ?? leads.value.length > 0,
+  set: (on: boolean) => (openedByUser.value = on),
+});
 
 function addLead() {
   app.model.data.leads = [
@@ -75,9 +82,7 @@ function orderKey(lead: Lead, field: LeadField) {
 }
 
 function heavyFirst(lead: Lead, field: LeadField): boolean {
-  const rows = lead.regions?.[field];
-  if (rows?.length) return !rows.some((r) => r.name.startsWith("L_FR1"));
-  return pendingOrder.value[orderKey(lead, field)] ?? true;
+  return scfvHeavyFirst(lead.regions?.[field]) ?? pendingOrder.value[orderKey(lead, field)] ?? true;
 }
 
 /** Light-first scFvs exist, and a hand-built table starts heavy-first, so the order has to

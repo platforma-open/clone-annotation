@@ -10,6 +10,7 @@ shape `repertoire analyze --read-assignments` writes.
 
 import csv
 import json
+import random
 import os
 import pathlib
 import subprocess
@@ -467,6 +468,14 @@ class ReferenceTrack(unittest.TestCase):
         clone = parent_nt[:20] + ("A" if parent_nt[20] != "A" else "C") + parent_nt[21:]
         track = annotate.project_reference(parent_nt, clone)
         self.assertEqual(track, parent_nt)
+
+    def test_scattered_chance_agreement_is_not_enough_for_a_track(self):
+        # Two unrelated sequences share many short runs. They add up well past the
+        # threshold, but no single run reaches it, so there is nothing to place.
+        rng = random.Random(1)
+        a = "".join(rng.choice("ACGT") for _ in range(350))
+        b = "".join(rng.choice("ACGT") for _ in range(350))
+        self.assertEqual(annotate.project_reference(b, a), "")
 
     def test_a_clone_that_does_not_line_up_gets_no_track(self):
         self.assertEqual(annotate.project_reference("ACGTACGTACGT", "TTTTTTTTTTTT"), "")

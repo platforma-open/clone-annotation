@@ -500,7 +500,11 @@ def project_reference(parent_nt, own_vdj, min_overlap=MIN_GERMLINE_NT_OVERLAP):
     opcodes = difflib.SequenceMatcher(
         None, own_vdj, parent_nt, autojunk=False
     ).get_opcodes()
-    if sum(i2 - i1 for tag, i1, i2, _, _ in opcodes if tag == "equal") < min_overlap:
+    # One run this long, not that much agreement spread about. Two unrelated sequences
+    # share a great many short runs by chance, which would add up past any threshold and
+    # draw a reference over a clone that has none.
+    runs = [i2 - i1 for tag, i1, i2, _, _ in opcodes if tag == "equal"]
+    if max(runs, default=0) < min_overlap:
         return ""
     out = [GERMLINE_GAP] * len(own_vdj)
     for tag, i1, i2, j1, j2 in opcodes:

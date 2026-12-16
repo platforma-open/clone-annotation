@@ -5,6 +5,7 @@ import {
   leadParts,
   numberableLeads,
   regionRowNames,
+  scfvHeavyFirst,
   regionsIssue,
   runLeads,
   subRegionsOf,
@@ -148,5 +149,30 @@ describe("reference regions", () => {
         { name: "A", vh: "ACGT" },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("scfvHeavyFirst", () => {
+  const rows = (heavyFirst: boolean) =>
+    regionRowNames("scfv", heavyFirst).map((name) => ({ name, length: 0 }));
+
+  test("reads the order off the first domain row", () => {
+    expect(scfvHeavyFirst(rows(true))).toBe(true);
+    expect(scfvHeavyFirst(rows(false))).toBe(false);
+  });
+
+  test("is not fooled by a name both orders carry", () => {
+    // Both tables hold L_FR1 and H_FR1; only their positions differ.
+    for (const heavyFirst of [true, false]) {
+      const names = rows(heavyFirst).map((r) => r.name);
+      expect(names).toContain("L_FR1");
+      expect(names).toContain("H_FR1");
+    }
+  });
+
+  test("says nothing about a table with no domain rows", () => {
+    expect(scfvHeavyFirst(undefined)).toBeUndefined();
+    expect(scfvHeavyFirst([])).toBeUndefined();
+    expect(scfvHeavyFirst([{ name: "Upstream", length: 3 }])).toBeUndefined();
   });
 });

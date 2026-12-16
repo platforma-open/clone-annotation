@@ -76,6 +76,15 @@ export function regionRowNames(field: LeadField, heavyFirst = true): string[] {
   ];
 }
 
+/** Whether an scFv table reads the heavy domain first, from the rows it holds.
+ *
+ * Both orders hold every region of both domains, so the presence of a name says nothing.
+ * What tells them apart is which domain the first region row belongs to. */
+export function scfvHeavyFirst(rows: RegionRow[] | undefined): boolean | undefined {
+  const first = rows?.find((r) => r.name === "H_FR1" || r.name === "L_FR1");
+  return first === undefined ? undefined : first.name === "H_FR1";
+}
+
 const NAME_RE = /^[A-Za-z0-9_]+$/;
 
 function isLength(v: number) {
