@@ -21,6 +21,7 @@ import re
 import sys
 
 import airr
+import parent as parent_calls
 from regions import (
     CONSERVED,
     FEATURES,
@@ -454,6 +455,63 @@ def project_germline(read, germline, own_vdj, min_overlap=MIN_GERMLINE_NT_OVERLA
         p = i + offset
         if 0 <= p < len(germline):
             out[i] = germline[p]
+    return "".join(out)
+
+
+def recount_mixed(entry, sequence, peaks):
+    """Count the double peaks of a chain whose regions a reference just gave it.
+
+    The counts behind the "Mixed sequence" warning are taken while a chain is numbered.
+    A chain the reference rescued was never numbered, so it has none, and a chain
+    numbered only part way still holds the counts of its shorter regions. Either way
+    the well would be judged on regions that are no longer the ones it has, so both are
+    dropped and taken again over what the reference gave. A chain with no trace behind
+    it, such as one read from FASTA, has nothing to count and keeps none.
+    """
+    entry.pop("mixedPositions", None)
+    entry.pop("mixedPositionsDomain", None)
+    reads = [peaks[p] for p in sequence.get("reads", []) if p in peaks]
+    if not reads:
+        return
+    bases = entry.get("nt") or {}
+    for field, region in (("mixedPositions", "CDR3"), ("mixedPositionsDomain", WHOLE)):
+        mixed = mixed_positions(bases.get(region, ""), reads)
+        if mixed is not None:
+            entry[field] = mixed
+
+
+def project_reference(parent_nt, own_vdj, min_overlap=MIN_GERMLINE_NT_OVERLAP):
+    """The reference over the clone's own VDJRegion, in the germline track's encoding.
+
+    The viewer draws one mismatch track per chain, so a clone with a reference call
+    shows the reference there instead of the germline: for a declared library the
+    reference is what the scientist compares against.
+
+    The germline track can take its whole frame from one offset, because the read and
+    the block's own region are the same molecule. A clone and its reference are not: a
+    graft carries a long insertion, and one offset would line up the side it was taken
+    from and draw everything past the insertion as mismatched. So the two are matched
+    block by block. A substitution still shows the reference base, which is what the
+    viewer marks; a base the clone inserted has no reference base above it and stays
+    GERMLINE_GAP. Returns "" when too little matches to place the reference at all.
+    """
+    if not own_vdj or not parent_nt:
+        return ""
+    opcodes = difflib.SequenceMatcher(
+        None, own_vdj, parent_nt, autojunk=False
+    ).get_opcodes()
+    # One run this long, not that much agreement spread about. Two unrelated sequences
+    # share a great many short runs by chance, which would add up past any threshold and
+    # draw a reference over a clone that has none.
+    runs = [i2 - i1 for tag, i1, i2, _, _ in opcodes if tag == "equal"]
+    if max(runs, default=0) < min_overlap:
+        return ""
+    out = [GERMLINE_GAP] * len(own_vdj)
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag not in ("equal", "replace"):
+            continue
+        for k in range(min(i2 - i1, j2 - j1)):
+            out[i1 + k] = parent_nt[j1 + k]
     return "".join(out)
 
 
@@ -1059,6 +1117,11 @@ PER_SIDE = ["chain", "fileChain", "source", "length", "meanQuality", "regionStat
             "djJunctionLen", "totalAddedNt", "flank5Nt", "flank3Nt", "unusualFlank",
             "segmentsNt", "germlineNt", "germlineAa"]
 
+# The viewer keeps one mismatch track per chain and alphabet, so a clone with a
+# reference call shows the reference in the germline column. Only the column swaps:
+# the annotation keeps both, and AIRR keeps the germline.
+REFERENCE_TRACK = {"germlineNt": "referenceNt", "germlineAa": "referenceAa"}
+
 
 def sides_found(annotations):
     """The sides of a clone that any sequence in the set reads as.
@@ -1092,6 +1155,8 @@ def _side_value(field, entry, sequence):
         return sequence.get(field, "")
     if field == "regionStatus":
         return entry.get("status", "")
+    if field in REFERENCE_TRACK:
+        return entry.get(REFERENCE_TRACK[field]) or entry.get(field, "")
     return entry.get(field, "")
 
 
@@ -1399,19 +1464,25 @@ def measured(members, prop, name_identity=False):
 
 
 def write_clones(path, annotations, sequences, properties, counts=None, accepted=None,
-                   verdicts=(), name_identity=False, amino_acid=False):
+                   verdicts=(), name_identity=False, amino_acid=False, parent_rows=None,
+                   subregions=()):
     """One row per distinct clone, with every well it was seen in.
 
     Identity is both chains letter for letter, on the set's own alphabet
     (nucleotide by default, amino acid for an AA set), and nothing looser (R17).
     After collapse a clone is not in a well; it was observed in several, so the
     wells travel with it and so does everything measured on each of them (R12).
+
+    With `parent_rows` (a list) each row also carries its lead call per chain, and
+    `(key, heavy call, light call)` is appended to `parent_rows` for the state matrix.
     """
     by_id = {m["id"]: m for m in sequences}
     by_well = {(w["plate"], w["well"]): w for w in verdicts}
     groups = clones_by_key(annotations, accepted, amino_acid)
 
     header = ["variantKey"] + clone_columns(properties)
+    if parent_rows is not None:
+        header += parent_calls.side_columns(subregions)
     with open(path, "w", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(header)
@@ -1442,6 +1513,10 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
                 row += [value, ", ".join("%s: %s" % pair for pair in seen), disagrees]
                 if prop.get("type") in ("Long", "Double"):
                     row += [summary[s] if summary else "" for s in ("min", "median", "max", "mean")]
+            if parent_rows is not None:
+                cells, (heavy, light) = parent_calls.clone_cells(members, subregions)
+                row += cells
+                parent_rows.append((key, heavy, light))
             writer.writerow(row)
 
 
@@ -1495,7 +1570,7 @@ def write_airr(path, annotations, sequences, properties, inputs, accepted=None,
 def chain_reasons(entry):
     """What is wrong with one chain the sequence identified, as failed and warning reasons."""
     failed, warning = set(), set()
-    if entry.get("status") != STATUS_ANNOTATED:
+    if entry.get("status") not in (STATUS_ANNOTATED, parent_calls.FROM_REFERENCE):
         failed.add("Annotation failed")
     elif not entry.get("domainComplete"):
         failed.add("Incomplete domain")
@@ -1799,6 +1874,19 @@ def main(argv=None):
     p.add_argument("--amino-acid", action="store_true",
                    help="The set is amino acid: no nucleotide and no germline, and clones "
                         "collapse on the amino-acid VDJRegion, not the nucleotide one")
+    p.add_argument("--parent_assignments", required=False,
+                   help="mitool --read-assignments TSV; with it each clone gets its lead call")
+    p.add_argument("--parent_read_ids", required=False,
+                   help="The read id at each mitool read index, one per line")
+    p.add_argument("--parent_variants", required=False, help="mitool variants TSV")
+    p.add_argument("--parent_aa_variants", required=False, help="mitool aa-variants TSV")
+    p.add_argument("--parent_state_matrix", required=False, help="mitool aa-state-matrix TSV")
+    p.add_argument("--parent_leads", required=False,
+                   help="The references, as the JSON prepare was given")
+    p.add_argument("--parent_subregions", required=False,
+                   help="The references' named sub-regions, as JSON [{side, name}]")
+    p.add_argument("--out_parent_state_tsv", required=False,
+                   help="The aa state matrix keyed by clone")
     for bucket in BUCKETS:
         p.add_argument("--csv_%s" % bucket.lower(), required=False)
     args = p.parse_args(argv)
@@ -1969,9 +2057,12 @@ def main(argv=None):
             # regions, its chain and its translation.
             not_aligned.append(where.strip())
 
-    def base_entry(sequence):
+    def base_entry(sequence, read_id):
         return {
             "id": sequence["id"],
+            # The record the bases came from; differs from `id` where a single read
+            # numbered better than the merge.
+            "readId": read_id,
             "plate": sequence["plate"],
             "well": sequence["well"],
             "declaredChain": sequence["chain"],
@@ -1989,7 +2080,7 @@ def main(argv=None):
             # chains share the read, so they share its id and pair key; the side
             # keeps their sequence keys apart.
             for pick in picks:
-                entry = base_entry(sequence)
+                entry = base_entry(sequence, chosen)
                 entry["sideTag"] = pick[0]
                 entry["construct"] = True
                 fill_domain(entry, pick, nucleotide, sequence)
@@ -2004,7 +2095,7 @@ def main(argv=None):
                 remember(entry, nucleotide, chosen + SCFV_ID_SEP + pick[0])
                 annotations.append(entry)
         else:
-            entry = base_entry(sequence)
+            entry = base_entry(sequence, chosen)
             if picks:
                 fill_domain(entry, picks[0], nucleotide, sequence)
             else:
@@ -2016,6 +2107,33 @@ def main(argv=None):
             join_mixcr(entry, chosen, where, sequence.get("source"))
             remember(entry, nucleotide, chosen)
             annotations.append(entry)
+
+    # Before pairing, so a chain whose domain a reference gave pairs like any other.
+    with_parent = bool(args.parent_assignments)
+    if with_parent:
+        calls = parent_calls.read_calls(args.parent_assignments, args.parent_read_ids,
+                                        args.parent_variants, args.parent_aa_variants)
+        parent_nt = parent_calls.parent_sequences(
+            json.loads(pathlib.Path(args.parent_leads).read_text())) if args.parent_leads else {}
+        by_sequence = {m["id"]: m for m in sequences}
+        for entry in annotations:
+            entry["parent"] = calls.get(entry["readId"])
+            if parent_calls.fill_from_reference(entry, FEATURES, WHOLE, STATUS_ANNOTATED):
+                placed = ("%s %s %s" % (entry["plate"], entry["well"], entry["declaredChain"])).strip()
+                if placed in not_numbered:
+                    not_numbered.remove(placed)
+                recount_mixed(entry, by_sequence.get(entry["id"], {}), peaks)
+            reference = parent_nt.get((entry.get("parent") or {}).get("parentId", ""))
+            own_vdj = (entry.get("nt") or {}).get(WHOLE, "")
+            track = project_reference(reference, own_vdj) if reference and own_vdj else ""
+            if track:
+                # Its own field, never germlineNt/germlineAa: AIRR builds
+                # germline_alignment from MiXCR's gene alignments, so writing the
+                # reference into the germline would leave its two germline fields
+                # describing different sequences. The clone columns pick this up
+                # for the viewer's one mismatch track per chain.
+                entry["referenceNt"] = track
+                entry["referenceAa"] = translate_germline(track)
 
     unpaired, mismatched = pair_up(annotations, args.chains_declared)
 
@@ -2029,10 +2147,16 @@ def main(argv=None):
         write_pairs(args.out_pairs_tsv, annotations, sequences, verdicts)
     accepted = accepted_wells(verdicts, args.export)
     collapse = {}
+    parent_rows = [] if with_parent else None
     if args.out_clones_tsv:
         write_clones(args.out_clones_tsv, annotations, sequences, properties, collapse,
                        accepted, verdicts, name_identity=args.name_identity,
-                       amino_acid=args.amino_acid)
+                       amino_acid=args.amino_acid, parent_rows=parent_rows,
+                       subregions=(json.loads(pathlib.Path(args.parent_subregions).read_text())
+                                   if args.parent_subregions else ()))
+    if with_parent and args.out_parent_state_tsv:
+        parent_calls.write_state_matrix(args.out_parent_state_tsv, parent_rows,
+                                        args.parent_state_matrix)
     if args.out_airr_tsv:
         write_airr(args.out_airr_tsv, annotations, sequences, properties, airr_inputs,
                    accepted, name_identity=args.name_identity, amino_acid=args.amino_acid)

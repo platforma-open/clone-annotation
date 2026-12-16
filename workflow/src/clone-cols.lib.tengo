@@ -27,6 +27,18 @@ SHOWN := {
 	light_chain: true, light_vGene: true, light_jGene: true, light_aa_CDR3: true
 }
 
+// The call against the reference, per side. annotate.py writes them as
+// `<side>_parent_<field>`.
+PARENT := [
+	{ field: "lead", type: "String", label: "Reference", shown: true },
+	{ field: "parentId", type: "String", label: "Parent", shown: false },
+	{ field: "aaMutations", type: "String", label: "Mutations vs Reference aa", shown: true },
+	{ field: "aaMutationCount", type: "Long", label: "Mutation Count vs Reference aa", shown: true },
+	{ field: "ntMutations", type: "String", label: "Mutations vs Reference nt", shown: false },
+	{ field: "ntMutationCount", type: "Long", label: "Mutation Count vs Reference nt", shown: false },
+	{ field: "status", type: "String", label: "Reference Call", shown: false }
+]
+
 // A number is reduced to the mean of its wells for the default column. The
 // other summaries stay available as optional columns, so the scientist can
 // swap to one that fits (R14).
@@ -48,7 +60,9 @@ priority := func(column) {
 		cloneId: 1010, wellCount: 1000, wells: 999, pairStatus: 980, qcVerdict: 970, qcReason: 960,
 		heavy_chain: 910, heavy_vGene: 900, heavy_jGene: 899, heavy_cGene: 896, heavy_isotype: 894,
 		heavy_aa_CDR3: 880,
-		light_chain: 875, light_vGene: 870, light_jGene: 869, light_cGene: 866, light_aa_CDR3: 850
+		heavy_parent_lead: 879, heavy_parent_aaMutationCount: 878, heavy_parent_aaMutations: 877,
+		light_chain: 875, light_vGene: 870, light_jGene: 869, light_cGene: 866, light_aa_CDR3: 850,
+		light_parent_lead: 849, light_parent_aaMutationCount: 848, light_parent_aaMutations: 847
 	}
 	if !is_undefined(order[column]) {
 		return order[column]
@@ -86,6 +100,9 @@ settings := func(properties, sides, ...opts) {
 	// An amino-acid set has no nucleotide and no MiXCR germline, so the gene,
 	// isotype and nt columns are left out.
 	aminoAcid := len(opts) > 1 ? opts[1] : false
+	withParent := len(opts) > 2 && opts[2] == true
+	// Sub-regions the references name (a graft), as [{side, name}].
+	subRegions := len(opts) > 3 && !is_undefined(opts[3]) ? opts[3] : []
 	wellsLabel := nameId ? "Sequence IDs" : "Wells"
 	wellCountLabel := nameId ? "Number of Sequences" : "Number of Wells"
 	perWell := nameId ? " (per Sequence)" : " (per Well)"
@@ -127,6 +144,26 @@ settings := func(properties, sides, ...opts) {
 			for f in FEATURES {
 				columns = append(columns,
 					col(side + "_nt_" + f, "String", title + " " + f + " nt", false))
+			}
+		}
+		if withParent {
+			for p in PARENT {
+				c := col(side + "_parent_" + p.field, p.type, title + " " + p.label, p.shown)
+				c.allowNA = true
+				c.naRegex = ""
+				columns = append(columns, c)
+			}
+			for sub in subRegions {
+				if sub.side != side {
+					continue
+				}
+				for short in ["aa", "nt"] {
+					c := col(side + "_sub_" + sub.name + "_" + short, "String",
+						title + " " + sub.name + " " + short, short == "aa")
+					c.allowNA = true
+					c.naRegex = ""
+					columns = append(columns, c)
+				}
 			}
 		}
 	}
