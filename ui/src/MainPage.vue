@@ -22,6 +22,7 @@ import { computed } from "vue";
 import { useApp } from "./app";
 import FilesTable from "./FilesTable.vue";
 import ImportDialog from "./ImportDialog.vue";
+import LeadsSettings from "./LeadsSettings.vue";
 import PropertiesDialog from "./PropertiesDialog.vue";
 import { compilePattern, describeCombined, describeSelection } from "./trace_set";
 
@@ -110,7 +111,7 @@ const uploadError = computed(() => {
     <PropertiesDialog v-if="app.showPropertiesDialog" />
   </PlBlockPage>
 
-  <PlSlideModal v-model="app.showSettings" close-on-outside-click shadow>
+  <PlSlideModal v-model="app.showSettings" close-on-outside-click shadow width="40%">
     <template #title>Settings</template>
 
     <PlDropdown
@@ -171,6 +172,8 @@ const uploadError = computed(() => {
         Which wells to pass on to the next blocks, based on their verdict in Plate View.
       </template>
     </PlDropdown>
+
+    <LeadsSettings />
   </PlSlideModal>
 </template>
 

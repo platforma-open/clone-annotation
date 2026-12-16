@@ -26,7 +26,7 @@ read := func(input) {
 		saveFile(tracy.readsName).
 		saveFile(tracy.framesName).
 		saveFileContent(tracy.reportName).
-		inMediumQueue()
+		resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } })
 
 	if input.combined == true {
 		run.arg("--combined")

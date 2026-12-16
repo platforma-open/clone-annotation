@@ -20,6 +20,7 @@ readerFastqNt := import(":reader-fastq-nt")
 readerFastqOnt := import(":reader-fastq-ont")
 consensus := import(":consensus")
 mixcr := import(":mixcr")
+refRegions := import(":ref-regions")
 
 // One reader per input form. Each writes the same reads-stage contract, so the
 // whole annotate -> pair -> collapse -> emit tail is shared. Modelled on
@@ -214,7 +215,7 @@ wf.body(func(args) {
 			saveFile("anarci_H.csv").
 			saveFile("anarci_KL.csv").
 			printErrStreamToStdout().
-			inMediumQueue().
+			resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
 			run()
 
 		// Whether pairing applies at all is the scientist's declaration: a
@@ -238,6 +239,7 @@ wf.body(func(args) {
 			writeFile("properties.json", allProps).
 			arg("--properties").arg("properties.json").
 			arg("--out").arg("annotation.json").
+			arg("--out_summary").arg("summary.json").
 			arg("--out_sequences_tsv").arg("sequences.tsv").
 			arg("--out_pairs_tsv").arg("pairs.tsv").
 			arg("--out_clones_tsv").arg("clones.tsv").
@@ -245,9 +247,10 @@ wf.body(func(args) {
 			arg("--out_trace_reads_tsv").arg("trace_reads.tsv").
 			arg("--out_plates_tsv").arg("plates.tsv").
 			arg("--out_wells_tsv").arg("wells.tsv").
+			arg("--out_airr_tsv").arg("airr.tsv").
 			arg("--out_sides").arg("sides.json").
 			arg("--out_pairing").arg("pairing.json").
-			saveFileContent("annotation.json").
+			saveFileContent("summary.json").
 			saveFileContent("sides.json").
 			saveFileContent("pairing.json").
 			saveFile("sequences.tsv").
@@ -257,13 +260,17 @@ wf.body(func(args) {
 			saveFileContent("trace_reads.tsv").
 			saveFile("plates.tsv").
 			saveFile("wells.tsv").
+			saveFile("airr.tsv").
 			printErrStreamToStdout().
-			inMediumQueue()
+			resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } })
 
 		if isAminoAcid {
 			annotated.arg("--amino-acid")
 		} else {
-			mixcrSw := assets.importSoftware("@platforma-open/milaboratories.software-mixcr:main")
+			// The `main` entrypoint sizes the heap from free machine memory and ignores the
+			// ram grant. This one sets -Xmx to min(0.85 x grant, grant - 3500 MiB), so a
+			// MiXCR grant below ~4 GiB leaves no heap.
+			mixcrSw := assets.importSoftware("@platforma-open/milaboratories.software-mixcr:memory-from-limits")
 			trimSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:trim")
 
 			// Two MiXCR aligns, because no single one gives both the V(D)J and the constant.
@@ -286,7 +293,7 @@ wf.body(func(args) {
 				arg("--out").arg("trimmed.fasta").
 				saveFile("trimmed.fasta").
 				printErrStreamToStdout().
-				inMediumQueue().
+				resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
 				run()
 
 			mixcrAlign := func(input, boundary, output) {
@@ -297,6 +304,7 @@ wf.body(func(args) {
 					boundary: boundary,
 					input: input,
 					output: output,
+					resources: { queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } },
 					// Without this the FASTA header is thrown away during alignment and
 					// `-descrsR1` has nothing to export, so the join loses its key.
 					extra: ["-OsaveOriginalReads=true"]
@@ -340,7 +348,7 @@ wf.body(func(args) {
 				arg("constant.tsv").
 				saveFile("constant.tsv").
 				printErrStreamToStdout().
-				inMediumQueue().
+				resources({ queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } }).
 				run()
 
 			// annotate.py reads these columns by header name, not by position, so the
@@ -405,7 +413,7 @@ wf.body(func(args) {
 				arg("alignments.tsv").
 				saveFile("alignments.tsv").
 				printErrStreamToStdout().
-				inMediumQueue().
+				resources({ queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } }).
 				run()
 
 			annotated.
@@ -441,6 +449,99 @@ wf.body(func(args) {
 				arg("--frame-cdr3-shift").arg(string(call.frameCdr3Shift)).
 				arg("--frame-j-gap").arg(string(call.frameJGap))
 		}
+		// Lead calls: every consensus goes through one pooled mitool run against the
+		// declared leads, and mitool's per-read table maps each variant back to its read.
+		// Every quality gate is off; the block's own QC decides what is kept.
+		withParent := !isAminoAcid && !is_undefined(args.leads) && len(args.leads) > 0
+		if withParent {
+			parentSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:parent")
+			mitoolSw := assets.importSoftware("@platforma-open/milaboratories.software-mitool:memory-from-limits")
+
+			prepared := exec.builder().
+				software(parentSw).
+				addFile(tracy.nucleotideName, contract.nucleotide).
+				writeFile("leads.json", args.leads).
+				arg("prepare").
+				arg("--sequences").arg(tracy.nucleotideName).
+				arg("--leads").arg("leads.json").
+				arg("--out_reads").arg("reads.fastq").
+				arg("--out_ids").arg("read_ids.txt").
+				arg("--out_parents").arg("parents.fa").
+				saveFile("reads.fastq").
+				saveFile("read_ids.txt").
+				saveFile("parents.fa").
+				printErrStreamToStdout().
+				resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
+				run()
+
+			parsed := exec.builder().
+				software(mitoolSw).
+				addFile("reads.fastq", prepared.getFile("reads.fastq")).
+				arg("parse").
+				arg("--pattern").arg("^(R1:*)").
+				arg("reads.fastq").
+				arg("reads.mic").
+				saveFile("reads.mic").
+				printErrStreamToStdout().
+				mem("4GiB").
+				cpu(2).
+				inMediumQueue().
+				run()
+
+			// The references' FR/CDR borders, so mitool cuts each variant along them. Auto
+			// detection stops the run, naming the reference, when ANARCI cannot number one
+			// to FR4; the scientist then sets its regions by hand.
+			regions := undefined
+			if args.autoDetectRegions == false {
+				regions = refRegions.manual(args.leads)
+			} else {
+				regions = refRegions.number(args.leads, scheme, true)
+			}
+
+			analyzed := exec.builder().
+				software(mitoolSw).
+				addFile("reads.mic", parsed.getFile("reads.mic")).
+				addFile("parents.fa", prepared.getFile("parents.fa")).
+				addFile("overlay.json", regions.getFile("overlay.json")).
+				arg("repertoire").arg("analyze").
+				arg("--parents").arg("parents.fa").
+				arg("--parent-regions").arg("overlay.json").
+				arg("-Malign.filter.minBaseQuality=-1").
+				arg("-Massemble.minVariantQuality=-1").
+				arg("-Massemble.minVariantReads=-1").
+				arg("--read-assignments").arg("reads.tsv").
+				arg("--threads").argExpr("{system.cpu}").
+				arg("reads.mic").
+				arg("lead").
+				saveFile("reads.tsv").
+				saveFile("lead.variants.tsv").
+				saveFile("lead.aa-variants.tsv").
+				saveFile("lead.aa-state-matrix.tsv").
+				printErrStreamToStdout().
+				mem("4GiB").
+				cpu(2).
+				inMediumQueue().
+				run()
+
+			annotated.
+				addFile("read_ids.txt", prepared.getFile("read_ids.txt")).
+				addFile("reads.tsv", analyzed.getFile("reads.tsv")).
+				addFile("lead.variants.tsv", analyzed.getFile("lead.variants.tsv")).
+				addFile("lead.aa-variants.tsv", analyzed.getFile("lead.aa-variants.tsv")).
+				addFile("lead.aa-state-matrix.tsv", analyzed.getFile("lead.aa-state-matrix.tsv")).
+				writeFile("parent_leads.json", args.leads).
+				arg("--parent_leads").arg("parent_leads.json").
+				arg("--parent_assignments").arg("reads.tsv").
+				arg("--parent_read_ids").arg("read_ids.txt").
+				arg("--parent_variants").arg("lead.variants.tsv").
+				arg("--parent_aa_variants").arg("lead.aa-variants.tsv").
+				arg("--parent_state_matrix").arg("lead.aa-state-matrix.tsv").
+				writeFile("subregions.json", is_undefined(args.subRegions) ? [] : args.subRegions).
+				arg("--parent_subregions").arg("subregions.json").
+				arg("--out_parent_state_tsv").arg("parent_state.tsv").
+				saveFile("parent_state.tsv")
+		}
+
 		if chainsDeclared {
 			annotated.arg("--chains-declared")
 		}
@@ -451,9 +552,22 @@ wf.body(func(args) {
 			annotated.arg("--export").arg(args.exportWells)
 		}
 
+		// The side panel's consensuses. A file, because an inline value is capped at 3 MiB.
+		if isManyReads {
+			annotated.
+				arg("--out_consensuses").arg("consensuses.json").
+				saveFile("consensuses.json")
+		}
+
 		annotatedRun := annotated.run()
 
-		outputs.annotation = annotatedRun.getFileContent("annotation.json")
+		// The per-sequence annotations stay out: the value cap is 3 MiB, and the
+		// sequences table already carries those rows.
+		outputs.annotation = annotatedRun.getFileContent("summary.json")
+		outputs.airr = file.exportFile(annotatedRun.getFile("airr.tsv"))
+		if isManyReads {
+			outputs.consensuses = file.exportFile(annotatedRun.getFile("consensuses.json"))
+		}
 
 		// The same rows as p-columns, so the page can use the platform's table
 		// with its filtering, sorting and column chooser.
@@ -477,13 +591,11 @@ wf.body(func(args) {
 		if is_undefined(label) || label == "" {
 			label = "Clone Annotation"
 		}
-		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid, manyReads: isManyReads, chainsDeclared: chainsDeclared }
+		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid, manyReads: isManyReads, chainsDeclared: chainsDeclared, withParent: withParent, subRegions: withParent && !is_undefined(args.subRegions) ? args.subRegions : [] }
 		if len(allProps) > 0 {
 			params.properties = allProps
 		}
-		// Ephemeral, because it waits on the run's output before it can say
-		// which columns exist. A pure template may not await.
-		tables := render.createEphemeral(tablesTpl, {
+		tablesInputs := {
 			sides: annotatedRun.getFileContent("sides.json"),
 			pairing: annotatedRun.getFileContent("pairing.json"),
 			pairs: annotatedRun.getFile("pairs.tsv"),
@@ -492,7 +604,13 @@ wf.body(func(args) {
 			plates: annotatedRun.getFile("plates.tsv"),
 			wells: annotatedRun.getFile("wells.tsv"),
 			params: smart.createJsonResource(params)
-		})
+		}
+		if withParent {
+			tablesInputs.parentState = annotatedRun.getFile("parent_state.tsv")
+		}
+		// Ephemeral, because it waits on the run's output before it can say
+		// which columns exist. A pure template may not await.
+		tables := render.createEphemeral(tablesTpl, tablesInputs)
 		outputs.pairsTable = pframes.exportFrame(tables.output("pairsTable"))
 		outputs.clonesTable = pframes.exportFrame(tables.output("clonesTable"))
 		outputs.plateSummaryTable = pframes.exportFrame(tables.output("plateSummaryTable"))

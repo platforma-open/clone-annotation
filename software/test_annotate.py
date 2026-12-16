@@ -165,6 +165,22 @@ def run_annotate(work, report, extra):
     return json.load(open(out))
 
 
+def test_the_summary_is_the_report_without_the_annotations():
+    work = tempfile.mkdtemp()
+    report = os.path.join(work, "report.json")
+    json.dump({"sequences": [
+        {"id": "m0", "plate": "Plate1", "well": "A1", "chain": "IGH", "source": "merged"},
+    ]}, open(report, "w"))
+    csv_h = os.path.join(work, "h.csv")
+    write_anarci(csv_h, [("m0|1", "120.0")])
+    summary_path = os.path.join(work, "summary.json")
+
+    full = run_annotate(work, report, ["--csv_h", csv_h, "--out_summary", summary_path])
+    summary = json.load(open(summary_path))
+    check("no annotations", "annotations" in summary, False)
+    check("rest equal", summary, {k: v for k, v in full.items() if k != "annotations"})
+
+
 def test_the_numbered_frame_wins_and_a_dead_sequence_is_not_blamed():
     work = tempfile.mkdtemp()
     report = os.path.join(work, "report.json")

@@ -20,13 +20,17 @@ import {
   createPlSelectionModel,
   DataModelBuilder,
   getFilePathFromHandle,
+  getRawPlatformaInstance,
 } from "@platforma-sdk/model";
 
 // The UI depends on this package, not on the SDK directly, so what it needs from
 // the SDK travels through here.
 export type { AxisId, ImportFileHandle, PlSelectionModel, PTableKey };
-export { createPlSelectionModel, getFilePathFromHandle };
+export { createPlSelectionModel, getFilePathFromHandle, getRawPlatformaInstance };
 export * from "./path_pattern";
+export * from "./leads";
+import type { Lead, RegionRow } from "./leads";
+import { numberableLeads, runLeads, subRegionsOf } from "./leads";
 export type {
   InputForm,
   Property,
@@ -294,6 +298,19 @@ export type Annotation = {
   consensusList?: ConsensusEntry[];
 };
 
+/** What the side panel reads of one many-reads sequence. */
+export type SequenceConsensuses = Pick<
+  Annotation,
+  | "id"
+  | "plate"
+  | "well"
+  | "declaredChain"
+  | "sideTag"
+  | "namedSide"
+  | "callReasons"
+  | "consensusList"
+>;
+
 /**
  * One consensus entry of a many-reads well: consensuses with the same V gene, J gene
  * and CDR3 nucleotides, merged. `Main` is the one the sequence row shows.
@@ -370,7 +387,6 @@ export type QcTotal = {
 
 export type AnnotationReport = {
   scheme: string;
-  annotations: Annotation[];
   /** Sequences ANARCI could not number. They are not failed, only undescribed. */
   notNumbered: string[];
   /** Sequences no germline reference reached. Everything else about them stands. */
@@ -440,6 +456,13 @@ export type FastaHeader = {
 export type BlockData = BlockParams & {
   /** What the scientist calls this set. */
   name: string;
+  /** Leads to compare every clone to. Empty: germline annotation only. */
+  leads: Lead[];
+  /**
+   * Whether ANARCI finds each reference's region borders. Off: each reference part
+   * carries its own region table (`Lead.regions`).
+   */
+  autoDetectRegions: boolean;
   /** Every trace the scientist selected, before the name pattern is applied. */
   traceFiles: ImportFileHandle[];
   /** Whether the set is many one-record files, one file of many records, or many reads
@@ -661,6 +684,22 @@ function tagProperties(
   });
 }
 
+/**
+ * The reference part of the run args. mitool compares nucleotides, so an amino-acid
+ * set gets no reference calls. With auto-detection off each part carries its region
+ * table, and the sub-regions named in them become clone columns.
+ */
+function referenceArgs(data: BlockData) {
+  if ((data.form ?? "trace") === "fastaAa") return { leads: [], subRegions: [] };
+  const manual = data.autoDetectRegions === false;
+  const leads = runLeads(data.leads, manual);
+  return {
+    leads,
+    autoDetectRegions: !manual,
+    subRegions: manual ? subRegionsOf(leads) : [],
+  };
+}
+
 /** The field exists only once the block has run on a set that holds files. */
 const TRACE_REPORT = { field: "traceReport", allowPermanentAbsence: true } as const;
 const ANNOTATION = { field: "annotation", allowPermanentAbsence: true } as const;
@@ -679,12 +718,17 @@ const dataModel = new DataModelBuilder({ kind })
     ...prev,
     form: prev.form ?? "trace",
   }))
-  // v3 -> v4: the plate map keeps every well of the plate
+  .migrate<BlockData>("v4", (prev) => ({
+    ...prev,
+    leads: prev.leads ?? [],
+    autoDetectRegions: prev.autoDetectRegions ?? true,
+  }))
+  // v4 -> v5: the plate map keeps every well of the plate
   // when the value shown is missing for some wells (a well with no file, or no chain on
   // that side), as the verdict always does; without it the heatmap draws only the wells
   // that have a value. The read-length chart's default title became neutral, since a
   // nanopore read's length is the whole read; a title the user changed is kept.
-  .migrate<BlockData>("v4", (prev) => ({
+  .migrate<BlockData>("v5", (prev) => ({
     ...prev,
     plateMapGraph: {
       ...prev.plateMapGraph,
@@ -704,6 +748,8 @@ const dataModel = new DataModelBuilder({ kind })
   }))
   .init(({ params }) => ({
     name: DEFAULT_NAME,
+    leads: [],
+    autoDetectRegions: true,
     traceFiles: [],
     properties: [],
     sequenceTableState: createPlDataTableStateV2(),
@@ -786,6 +832,10 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // A few files of a "One sequence per file" set, checked for a second record
     // before Run. Only these upload ahead of the run.
     recordCheckFiles: recordCheckSample(data),
+    // Numbered here so the region tables can start from ANARCI's borders. Only the
+    // sequences matter, so editing a table does not renumber.
+    references: (data.form ?? "trace") === "fastaAa" ? [] : numberableLeads(data.leads),
+    numberingScheme: data.numberingScheme ?? "imgt",
   }))
 
   .args((data) => {
@@ -813,6 +863,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       numberingScheme: data.numberingScheme,
       species: data.species,
       exportWells: data.exportWells,
+      ...referenceArgs(data),
     };
   })
 
@@ -930,13 +981,25 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       ?.resolve({ field: "recordCheck", allowPermanentAbsence: true })
       ?.getDataAsJsonOrUndefined<{ file: string | null; checked: string[]; fastq: boolean }>();
     if (result === undefined) return undefined;
+    const { checked, fastq } = result;
     return {
-      key: recordCheckKey(result.checked, result.fastq),
+      key: recordCheckKey(checked, fastq),
       file: result.file
         ? basename(getFilePathFromHandle(result.file as ImportFileHandle))
         : undefined,
     };
   })
+
+  /**
+   * ANARCI's borders for each reference part, by parent id (`<name>|VH`), from prerun:
+   * `{ regions, error? }`. What the region tables start from when auto-detection is
+   * switched off; `error` is why auto-detection would stop the run.
+   */
+  .output("referenceRegions", (ctx) =>
+    ctx.prerun
+      ?.resolve({ field: "referenceRegions", allowPermanentAbsence: true })
+      ?.getDataAsJsonOrUndefined<Record<string, { regions?: RegionRow[]; error?: string }>>(),
+  )
 
   .output("isRunning", (ctx) => ctx.outputs?.getIsReadyOrError() === false)
 
@@ -1099,9 +1162,25 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
         ?.find((c) => c.spec.axesSpec.length === 1)?.spec.axesSpec[0],
   )
 
-  /** Regions from ANARCI and germline from MiXCR, joined onto each sequence. */
+  /** The run's QC summary. The per-sequence rows are in `sequencesTable`. */
   .output("annotation", (ctx) =>
     ctx.outputs?.resolve(ANNOTATION)?.getDataAsJsonOrUndefined<AnnotationReport>(),
+  )
+
+  // The AIRR Rearrangement file of the exported clones, for the download button. A
+  // project last run before the export existed has no `airr`, so its absence is normal.
+  .output("airrFile", (ctx) =>
+    ctx.outputs
+      ?.resolve({ field: "airr", assertFieldType: "Input", allowPermanentAbsence: true })
+      ?.getRemoteFileHandle(),
+  )
+
+  // A many-reads set's consensuses per sequence (`SequenceConsensuses[]`, JSON), for the
+  // side panel. Other sets have none, so its absence is normal.
+  .output("consensusesFile", (ctx) =>
+    ctx.outputs
+      ?.resolve({ field: "consensuses", assertFieldType: "Input", allowPermanentAbsence: true })
+      ?.getFileHandle(),
   )
 
   // A project exported as a template and re-applied comes back with the settings

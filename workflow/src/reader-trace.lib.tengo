@@ -34,7 +34,7 @@ read := func(input) {
 		saveFile(tracy.framesName).
 		saveFile(tracy.nucleotideName).
 		saveFileContent(tracy.reportName).
-		inMediumQueue()
+		resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } })
 
 	for id, blob in input.blobs {
 		run.addFile(tracy.tracesDir + "/" + id, blob)

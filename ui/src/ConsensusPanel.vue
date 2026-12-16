@@ -2,8 +2,8 @@
 // The consensuses of one many-reads well, per side, after the merge: the entry the
 // sequence row shows (Main) and every other one, from the calling stage.
 import type {
-  Annotation,
   ConsensusEntry,
+  SequenceConsensuses,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import { AgGridTheme, PlSlideModal } from "@platforma-sdk/ui-vue";
 import type { ColDef } from "ag-grid-enterprise";
@@ -11,7 +11,7 @@ import { AgGridVue } from "ag-grid-vue3";
 import { computed } from "vue";
 
 const open = defineModel<boolean>({ required: true });
-const props = defineProps<{ title: string; entries: Annotation[] }>();
+const props = defineProps<{ title: string; entries: SequenceConsensuses[] }>();
 
 type Row = Omit<ConsensusEntry, "alsoCalledIn" | "alsoPresentIn"> & {
   flags: string;
@@ -26,7 +26,7 @@ const SIDES = [
 
 // Listed entries grouped by side. A side's own call is Main; an entry of the other chain
 // (a stray chain in the files) is Other. The side the file name gives says so.
-function sidesOf(entries: Annotation[]) {
+function sidesOf(entries: SequenceConsensuses[]) {
   const named = new Set(entries.map((e) => e.namedSide).filter(Boolean));
   return SIDES.map(({ side, label: name }) => {
     const label = named.has(side) ? `${name} (named)` : name;

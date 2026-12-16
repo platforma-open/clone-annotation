@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import type { Annotation } from "@platforma-open/milaboratories.clone-annotation.model";
+import type { SequenceConsensuses } from "@platforma-open/milaboratories.clone-annotation.model";
 import { isManyReadsForm } from "@platforma-open/milaboratories.clone-annotation.model";
 import type { PlAgDataTableV2Row } from "@platforma-sdk/ui-vue";
 import {
   PlAgTextAndButtonCell,
   PlDataTableV2,
+  ReactiveFileContent,
   usePlDataTableSettingsV2,
 } from "@platforma-sdk/ui-vue";
 import type { CellRendererSelectorFunc, ICellRendererParams } from "ag-grid-enterprise";
@@ -21,13 +22,20 @@ const tableSettings = usePlDataTableSettingsV2({
 // A many-reads set (nanopore): a row opens its well's consensuses, from the open
 // button in the first column or by double-click.
 const isManyReads = computed(() => isManyReadsForm(app.model.data.form));
+const reactiveFileContent = ReactiveFileContent.useGlobal();
+const consensuses = computed(
+  () =>
+    reactiveFileContent.getContentJson<SequenceConsensuses[]>(
+      app.model.outputs.consensusesFile?.handle,
+    )?.value,
+);
 const panelOpen = ref(false);
 const panelTitle = ref("");
-const panelEntries = ref<Annotation[]>([]);
+const panelEntries = ref<SequenceConsensuses[]>([]);
 
 // The same key annotate.py gives a sequence: plate, well, declared chain, and the side
 // tag when it has one.
-function sequenceKeyOf(entry: Annotation): string {
+function sequenceKeyOf(entry: SequenceConsensuses): string {
   const parts = [entry.plate, entry.well, entry.declaredChain];
   if (entry.sideTag) parts.push(entry.sideTag);
   return parts.join("|");
@@ -36,12 +44,12 @@ function sequenceKeyOf(entry: Annotation): string {
 // The row's axis values; the sequence key is the only axis.
 function openPanel(key?: readonly unknown[]) {
   if (!isManyReads.value) return;
-  const annotations = app.model.outputs.annotation?.annotations ?? [];
-  const row = annotations.find((e) => sequenceKeyOf(e) === String(key?.[0]));
+  const entries = consensuses.value ?? [];
+  const row = entries.find((e) => sequenceKeyOf(e) === String(key?.[0]));
   if (!row) return;
   // With a chain in the file names, the row is one file (well and named chain) and the
   // panel shows that file only; without one, the well's pooled sides.
-  panelEntries.value = annotations.filter(
+  panelEntries.value = entries.filter(
     (e) => e.plate === row.plate && e.well === row.well && e.declaredChain === row.declaredChain,
   );
   const where = [row.plate, row.well].filter(Boolean).join(" ");

@@ -1,5 +1,31 @@
 # @platforma-open/milaboratories.clone-annotation.model
 
+## 1.5.0
+
+### Minor Changes
+
+- 7e59799: Support synthetic parent annotation
+
+## 1.4.0
+
+### Minor Changes
+
+- 620d011: Export the clones table's chains as an AIRR Rearrangement file
+
+## 1.3.2
+
+### Patch Changes
+
+- d6bb9b2: Fix workflow failure with large number of files
+
+## 1.3.1
+
+### Patch Changes
+
+- 7516a4f: SDK upgrade: sequence-viewer search + folder upload
+- Updated dependencies [7516a4f]
+  - @platforma-open/milaboratories.clone-annotation.kind@1.1.1
+
 ## 1.3.0
 
 ## 1.2.2
