@@ -71,7 +71,7 @@ wf.body(func(args) {
 			check.addFile("check/" + fmt.sprintf("f%05d", i), imp.file)
 		}
 		outputs.recordCheckImports = checkImports
-		checked := check.saveFileContent("record_check.json").inMediumQueue().run()
+		checked := check.saveFileContent("record_check.json").resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).run()
 		outputs.recordCheck = checked.getFileContent("record_check.json")
 	}
 
