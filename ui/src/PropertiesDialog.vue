@@ -209,7 +209,12 @@ function save() {
 </script>
 
 <template>
-  <PlDialogModal v-model="draft.formOpen" width="60%" :close-on-outside-click="false">
+  <PlDialogModal
+    v-model="draft.formOpen"
+    width="60%"
+    :close-on-outside-click="false"
+    data-testid="properties-dialog"
+  >
     <template #title>Import properties</template>
 
     <p v-if="!sheet" class="waiting">Reading the sheet…</p>

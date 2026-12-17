@@ -364,6 +364,7 @@ function doImport() {
       <PlTextField
         v-model="draft.name"
         label="Dataset Name"
+        data-testid="import-dataset-name"
         :clearable="() => ''"
         class="flex-grow-1"
       />
@@ -372,6 +373,7 @@ function doImport() {
         :options="INPUT_FORM_OPTIONS"
         :required="true"
         label="Input type"
+        data-testid="import-input-type"
         :style="{ flexBasis: '260px', flexShrink: 0 }"
         @update:model-value="pickForm"
       >
@@ -389,6 +391,7 @@ function doImport() {
         :options="fileShapeOptions"
         :required="true"
         label="File format"
+        data-testid="import-file-format"
         :style="{ flexBasis: '220px', flexShrink: 0 }"
       >
         <template #tooltip>
@@ -438,6 +441,7 @@ function doImport() {
       <PlTextField
         v-model="draft.pattern"
         label="Pattern"
+        data-testid="import-pattern"
         :placeholder="example"
         :error="compiled.error"
         clearable
@@ -469,13 +473,20 @@ function doImport() {
       @remove="removeFiles"
     />
 
-    <PlBtnSecondary @click="() => (draft.filePickerOpen = true)">
+    <PlBtnSecondary
+      data-testid="import-add-more-files"
+      @click="() => (draft.filePickerOpen = true)"
+    >
       {{ isTable ? "Select another table" : "+ add more files" }}
     </PlBtnSecondary>
 
     <template #actions>
-      <PlBtnPrimary :disabled="!canImport" @click="doImport">Import</PlBtnPrimary>
-      <PlBtnGhost @click.stop="() => (draft.formOpen = false)">Cancel</PlBtnGhost>
+      <PlBtnPrimary :disabled="!canImport" data-testid="import-submit" @click="doImport">
+        Import
+      </PlBtnPrimary>
+      <PlBtnGhost data-testid="import-cancel" @click.stop="() => (draft.formOpen = false)">
+        Cancel
+      </PlBtnGhost>
     </template>
   </PlDialogModal>
 

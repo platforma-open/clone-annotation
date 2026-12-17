@@ -118,13 +118,25 @@ const tableRows = computed(() => {
     </template>
 
     <template #append>
-      <PlBtnGhost icon="dna-import" @click.stop="() => (app.showImportDialog = true)">
+      <PlBtnGhost
+        icon="dna-import"
+        data-testid="add-files"
+        @click.stop="() => (app.showImportDialog = true)"
+      >
         Add Files
       </PlBtnGhost>
-      <PlBtnGhost icon="table" @click.stop="() => (app.showPropertiesDialog = true)">
+      <PlBtnGhost
+        icon="table"
+        data-testid="add-properties"
+        @click.stop="() => (app.showPropertiesDialog = true)"
+      >
         Add Properties
       </PlBtnGhost>
-      <PlBtnGhost icon="settings" @click.stop="() => (app.showSettings = true)">
+      <PlBtnGhost
+        icon="settings"
+        data-testid="open-settings"
+        @click.stop="() => (app.showSettings = true)"
+      >
         Settings
       </PlBtnGhost>
     </template>
@@ -177,7 +189,13 @@ const tableRows = computed(() => {
     <PropertiesDialog v-if="app.showPropertiesDialog" />
   </PlBlockPage>
 
-  <PlSlideModal v-model="app.showSettings" close-on-outside-click shadow width="40%">
+  <PlSlideModal
+    v-model="app.showSettings"
+    close-on-outside-click
+    shadow
+    width="40%"
+    data-testid="settings-panel"
+  >
     <template #title>Settings</template>
 
     <PlDropdown
@@ -186,6 +204,7 @@ const tableRows = computed(() => {
       :required="true"
       :error="!app.model.data.species ? 'Species is required' : undefined"
       label="Species"
+      data-testid="settings-species"
     >
       <template #tooltip>
         The germline library to align against. Regions, chain and translation do not depend on it,
@@ -199,6 +218,7 @@ const tableRows = computed(() => {
       :required="true"
       :error="!app.model.data.numberingScheme ? 'Numbering scheme is required' : undefined"
       label="Numbering scheme"
+      data-testid="settings-numbering-scheme"
     >
       <template #tooltip>
         Where the framework and CDR boundaries fall. The three conventions draw them differently, so
@@ -210,6 +230,7 @@ const tableRows = computed(() => {
       v-if="!isTable"
       v-model="app.model.data.qualityThreshold"
       label="Quality threshold"
+      data-testid="settings-quality-threshold"
       :min-value="0"
       :max-value="60"
       :placeholder="String(defaultQualityThreshold(app.model.data.form))"
@@ -234,6 +255,7 @@ const tableRows = computed(() => {
       :required="true"
       :error="!app.model.data.exportWells ? 'Export is required' : undefined"
       label="Export"
+      data-testid="settings-export-wells"
     >
       <template #tooltip>
         <template v-if="namedTable">
