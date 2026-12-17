@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.clone-annotation
 
+## 1.6.1
+
+### Patch Changes
+
+- 314a999: Add `data-testid` anchors to the Add Files, Add Properties and Settings buttons, to the fields and buttons of the import dialog, to the settings panel and its fields, and to the properties dialog, so that end-to-end tests find them by a stable name.
+
 ## 1.6.0
 
 ### Minor Changes
