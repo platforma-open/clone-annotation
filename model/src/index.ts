@@ -29,12 +29,28 @@ export type { AxisId, ImportFileHandle, PlSelectionModel, PTableKey };
 export { createPlSelectionModel, getFilePathFromHandle, getRawPlatformaInstance };
 export * from "./path_pattern";
 export * from "./leads";
+export * from "./table_mapping";
 import type { Lead, RegionRow } from "./leads";
 import { numberableLeads, runLeads, subRegionsOf } from "./leads";
+import type { TableCheck, TableColumns, TableError, TableVerdict } from "./table_mapping";
+import {
+  isAminoAcidForm,
+  isTableForm,
+  runTableMapping,
+  tableCheckRequest,
+  tableIssues,
+  tableRowsRequest,
+} from "./table_mapping";
 export type {
+  FileShape,
   InputForm,
   Property,
   PropertyType,
+  TableChains,
+  TableGenes,
+  TableIdentity,
+  TableMapping,
+  TableSlot,
 } from "@platforma-open/milaboratories.clone-annotation.kind";
 import type { PathPatternMatch } from "./path_pattern";
 import { normalizeWell, PathPattern, propertyKey, readEnd } from "./path_pattern";
@@ -95,12 +111,15 @@ export const INPUT_FORM_OPTIONS = [
   { label: "FASTA, amino acid", value: "fastaAa" },
   { label: "FASTQ, nucleotide", value: "fastqNt" },
   { label: "FASTQ, nanopore", value: "fastqOnt" },
+  { label: "Table, nucleotide", value: "tableNt" },
+  { label: "Table, amino acid", value: "tableAa" },
 ] as const;
 
 export const FILE_SHAPE_OPTIONS = [
   { label: "One sequence per file", value: "perFile" },
   { label: "Multi sequence file", value: "combined" },
   { label: "Many reads per clone", value: "manyReads" },
+  { label: "One clone per row", value: "table" },
 ] as const;
 
 /** How many files the prerun check reads for "One sequence per file" sets. */
@@ -117,10 +136,11 @@ export function isMultiRecordForm(form: InputForm | undefined): boolean {
 }
 
 /** The file formats a form can be read in. A trace is one file per clone; a nanopore
- * form is many reads of one clone per file. */
+ * form is many reads of one clone per file, and a table is one clone per row. */
 export function fileShapesFor(form: InputForm | undefined): FileShape[] {
   if (isManyReadsForm(form)) return ["manyReads"];
   if (isMultiRecordForm(form)) return ["perFile", "combined"];
+  if (isTableForm(form)) return ["table"];
   return ["perFile"];
 }
 
@@ -385,20 +405,21 @@ export type QcTotal = {
   medianReadLength?: number | null;
 };
 
+/** The lists with an entry per sequence or well are absent for a table, which can be long. */
 export type AnnotationReport = {
   scheme: string;
   /** Sequences ANARCI could not number. They are not failed, only undescribed. */
-  notNumbered: string[];
+  notNumbered?: string[];
   /** Sequences no germline reference reached. Everything else about them stands. */
-  notAligned: string[];
+  notAligned?: string[];
   /** Whether the set holds pairs to make. A single-domain or one-chain set does not. */
   paired?: boolean;
   /** The sides any sequence reads as. The tables carry columns only for these. */
   sides?: ("heavy" | "light")[];
   /** Sequences held to no partner, rather than paired by guess. */
-  unpaired: string[];
+  unpaired?: string[];
   /** Sequences whose file name asserts one chain and whose bases read as another. */
-  chainMismatch: string[];
+  chainMismatch?: string[];
   /** What the collapse did, stated rather than left to be counted off the table. */
   collapse?: { pairsIn?: number; clonesOut?: number };
   wells?: WellQc[];
@@ -463,15 +484,20 @@ export type BlockData = BlockParams & {
    * carries its own region table (`Lead.regions`).
    */
   autoDetectRegions: boolean;
-  /** Every trace the scientist selected, before the name pattern is applied. */
+  /** Every file the scientist selected, before the name pattern is applied. A table
+   * form has one. */
   traceFiles: ImportFileHandle[];
-  /** Whether the set is many one-record files, one file of many records, or many reads
-   * of one clone per file. */
+  /** Whether the set is many one-record files, one file of many records, many reads
+   * of one clone per file, or one table. */
   fileShape?: FileShape;
   /** The key of the last record check that finished for the selected files. Copied
    * from the check's output by the UI (`app.ts`): args sees only `data`, and Run
    * waits for it. */
   recordChecked?: string;
+  /** The row check the dialog last asked for, and how it ended. Written by the UI, the
+   * result copied from the check's output (`app.ts`): the Run gate sees only `data`.
+   * It counts only for the `key` it carries. */
+  tableChecked?: { key: string; verdict: TableVerdict };
   /** Records of the combined file(s), read once by the backend. The clone key is
    * matched from each header, so the UI never reads the files itself. */
   fastaHeaders?: FastaHeader[];
@@ -571,6 +597,29 @@ function fieldsFromMatch(m: PathPatternMatch, tagNames: string[]) {
   };
 }
 
+/** How a set's clones are identified. */
+export type IdentityInfo = {
+  /** By a name rather than a well: no plate geometry, and labelled "Sequence ID". */
+  isName: boolean;
+  /** The plate is part of the identity. */
+  hasPlate: boolean;
+};
+
+/** How a set's clones are identified: from the table's mapping, or from the name pattern. */
+export function identityInfo(
+  data: Pick<BlockData, "form" | "namePattern" | "tableMapping">,
+): IdentityInfo {
+  if (isTableForm(data.form)) {
+    const identity = data.tableMapping?.identity;
+    return {
+      isName: identity?.kind !== "well",
+      hasPlate: identity?.kind === "well" && !!identity.plateColumn,
+    };
+  }
+  const pattern = parsePattern(data.namePattern);
+  return { isName: pattern?.identityIsName ?? false, hasPlate: pattern?.hasPlate ?? false };
+}
+
 type TraceWithFields = {
   handle: ImportFileHandle;
   path: string;
@@ -609,6 +658,8 @@ function fileGroupLabels(handles: ImportFileHandle[]): Map<ImportFileHandle, str
 }
 
 function tracesWithFields(data: BlockData, pattern: PathPattern | undefined): TraceWithFields[] {
+  // The backend reads a table's rows, so the args carry none of them.
+  if (isTableForm(data.form)) return [];
   const tagNames = pattern?.tags ?? [];
   // Combined file: one trace per record, identity matched from the record header
   // the backend extracted. The UI never reads the files.
@@ -645,11 +696,18 @@ function tracesWithFields(data: BlockData, pattern: PathPattern | undefined): Tr
  * the files carry a real plate, so the key matches `propertyKey`: a set with no
  * plate (a name set, or a plateless well set) keys on the id alone.
  */
-function identityFields(pattern: PathPattern | undefined): string[] {
-  return pattern?.hasPlate ? ["plate", "well"] : ["well"];
+function identityFields(identity: IdentityInfo): string[] {
+  return identity.hasPlate ? ["plate", "well"] : ["well"];
 }
 
-function declaredFields(pattern: PathPattern | undefined) {
+function declaredFields(data: BlockData, pattern: PathPattern | undefined) {
+  if (isTableForm(data.form)) {
+    return {
+      plate: identityInfo(data).hasPlate,
+      chain: data.tableMapping !== undefined && data.tableMapping.chains !== "detect",
+      direction: false,
+    };
+  }
   return (
     pattern && {
       plate: pattern.hasPlate,
@@ -684,13 +742,42 @@ function tagProperties(
   });
 }
 
+/** The table part of the prerun args: the file, and what is asked of its rows once mapped. */
+function tablePrerunArgs(data: BlockData) {
+  const [file, ...others] = data.traceFiles ?? [];
+  if (data.form === undefined || !isTableForm(data.form)) return {};
+  // A run reads one table, so nothing uploads until there is one.
+  if (file === undefined || others.length > 0) return {};
+  return {
+    table: {
+      file,
+      check: tableCheckRequest(file, data.form, data.tableMapping),
+      rows: tableRowsRequest(file, data.form, data.tableMapping),
+    },
+  };
+}
+
+/** The table part of the run args: the file and what its columns mean. */
+function tableArgs(data: BlockData) {
+  const file = data.traceFiles?.[0];
+  if (data.form === undefined || !isTableForm(data.form) || file === undefined) return {};
+  return {
+    table: {
+      file,
+      // Stands for the plate in a table with no plate column.
+      name: fileLabel(file),
+      mapping: data.tableMapping && runTableMapping(data.form, data.tableMapping),
+    },
+  };
+}
+
 /**
  * The reference part of the run args. mitool compares nucleotides, so an amino-acid
  * set gets no reference calls. With auto-detection off each part carries its region
  * table, and the sub-regions named in them become clone columns.
  */
 function referenceArgs(data: BlockData) {
-  if ((data.form ?? "trace") === "fastaAa") return { leads: [], subRegions: [] };
+  if (isAminoAcidForm(data.form)) return { leads: [], subRegions: [] };
   const manual = data.autoDetectRegions === false;
   const leads = runLeads(data.leads, manual);
   return {
@@ -823,49 +910,58 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
   // here so the path rule exists once rather than in both TypeScript and Tengo.
   .prerunArgs((data) => ({
     propertyFile: data.propertyFile,
-    fileShape: data.fileShape,
+    fileShape: isTableForm(data.form) ? "table" : data.fileShape,
     // The header extractor reads @-lines for FASTQ, >-lines otherwise.
     form: data.form ?? "trace",
     // Only the combined shape needs its files in prerun (to read headers). The
     // per-file shape keeps its many files in the main run.
-    traceFiles: (data.fileShape ?? "perFile") === "combined" ? (data.traceFiles ?? []) : [],
+    traceFiles:
+      !isTableForm(data.form) && data.fileShape === "combined" ? (data.traceFiles ?? []) : [],
     // A few files of a "One sequence per file" set, checked for a second record
     // before Run. Only these upload ahead of the run.
     recordCheckFiles: recordCheckSample(data),
     // Numbered here so the region tables can start from ANARCI's borders. Only the
     // sequences matter, so editing a table does not renumber.
-    references: (data.form ?? "trace") === "fastaAa" ? [] : numberableLeads(data.leads),
+    references: isAminoAcidForm(data.form) ? [] : numberableLeads(data.leads),
     numberingScheme: data.numberingScheme ?? "imgt",
+    ...tablePrerunArgs(data),
   }))
 
   .args((data) => {
     // Run waits for the record check, whose files may still be uploading on a slow
     // connection. Throwing keeps Run off.
     if (recordCheckPending(data)) throw new Error("Checking the input files");
-    const pattern = parsePattern(data.namePattern);
+    // A table's columns are mapped, so a pattern left from an earlier set says nothing.
+    const isTable = isTableForm(data.form);
+    const namePattern = isTable ? undefined : data.namePattern;
+    const pattern = parsePattern(namePattern);
     const traces = tracesWithFields(data, pattern);
-    const identity = identityFields(pattern);
+    const identity = identityInfo(data);
     return {
       name: data.name,
       form: data.form ?? "trace",
-      fileShape: data.fileShape ?? "perFile",
-      identity,
+      fileShape: isTable ? "table" : (data.fileShape ?? "perFile"),
+      identity: identityFields(identity),
       // The identity is a name (not a well) when the pattern declares a name and
       // no well. The tables then label it "Name" instead of "Well" (option B).
-      identityIsName: pattern?.identityIsName ?? false,
+      identityIsName: identity.isName,
       traces,
       properties: data.properties,
       // Tags from the name pattern, carried as annotation beside the sheet's.
       tagProperties: tagProperties(traces, pattern),
-      namePattern: data.namePattern,
-      declaredFields: declaredFields(pattern),
+      namePattern,
+      declaredFields: declaredFields(data, pattern),
       qualityThreshold: data.qualityThreshold,
       numberingScheme: data.numberingScheme,
       species: data.species,
       exportWells: data.exportWells,
       ...referenceArgs(data),
+      ...tableArgs(data),
     };
   })
+  .argsIssues(({ data }) =>
+    tableIssues(data).map((message) => ({ severity: "error" as const, message })),
+  )
 
   // Reads from the main run, not prerun, so nothing uploads until the block is
   // run. getImportProgress() is the side effect that starts each transfer, and
@@ -990,6 +1086,63 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     };
   })
 
+  // Drives the table's upload in prerun. A file that can't be uploaded fails this output.
+  .output(
+    "tableImports",
+    (ctx) =>
+      Object.fromEntries(
+        ctx.prerun
+          ?.resolve({
+            field: "tableImports",
+            assertFieldType: "Input",
+            allowPermanentAbsence: true,
+          })
+          ?.mapFields((handle, acc) => [handle as ImportFileHandle, acc.getImportProgress()], {
+            skipUnresolved: true,
+          }) ?? [],
+      ),
+    { isActive: true },
+  )
+
+  /** The table prerun reads. Outputs and their errors stay from an earlier table until prerun
+   * answers for the next one, and an error names no file. */
+  .output(
+    "tableFile",
+    (ctx) =>
+      ctx.prerun
+        ?.resolve({ field: "tableImports", assertFieldType: "Input", allowPermanentAbsence: true })
+        ?.listInputFields()[0] as ImportFileHandle | undefined,
+  )
+
+  /** The table's columns, or why it cannot be read, with the file they are from: after
+   * another file is picked, the earlier file's columns stay here until prerun answers. */
+  .output("tableColumns", (ctx) => {
+    const file = ctx.prerun
+      ?.resolve({ field: "tableImports", assertFieldType: "Input", allowPermanentAbsence: true })
+      ?.listInputFields()[0];
+    const columns = ctx.prerun
+      ?.resolve({ field: "tableColumns", allowPermanentAbsence: true })
+      ?.getDataAsJsonOrUndefined<TableColumns | TableError>();
+    return file === undefined || columns === undefined
+      ? undefined
+      : { file: file as ImportFileHandle, ...columns };
+  })
+
+  /** What the mapping makes of the rows. It counts only for the `key` it carries, which
+   * is the `key` of `tableCheckRequest`. */
+  .output("tableCheck", (ctx) =>
+    ctx.prerun
+      ?.resolve({ field: "tableCheck", allowPermanentAbsence: true })
+      ?.getDataAsJsonOrUndefined<(TableCheck | TableError) & { key: string }>(),
+  )
+
+  /** The mapped rows (`TableRows`, JSON), for the Files page. */
+  .output("tableRows", (ctx) =>
+    ctx.prerun
+      ?.resolve({ field: "tableRows", assertFieldType: "Input", allowPermanentAbsence: true })
+      ?.getFileHandle(),
+  )
+
   /**
    * ANARCI's borders for each reference part, by parent id (`<name>|VH`), from prerun:
    * `{ regions, error? }`. What the region tables start from when auto-detection is
@@ -1011,12 +1164,12 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
 
   /** Clones no property reached. An absent reading and a poor one are different results. */
   .output("wellsWithoutProperties", (ctx) =>
-    ctx.outputs?.resolve("wellsWithoutProperties")?.getDataAsJson<string[]>(),
+    ctx.outputs?.resolve("wellsWithoutProperties")?.getDataAsJsonOrUndefined<string[]>(),
   )
 
   /** Sheet rows that landed on no trace. */
   .output("valuesWithoutWell", (ctx) =>
-    ctx.outputs?.resolve("valuesWithoutWell")?.getDataAsJson<string[]>(),
+    ctx.outputs?.resolve("valuesWithoutWell")?.getDataAsJsonOrUndefined<string[]>(),
   )
 
   /**
@@ -1192,6 +1345,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // the header pattern against file paths.
     fileShape: data.fileShape,
     namePattern: data.namePattern,
+    tableMapping: data.tableMapping,
     qualityThreshold: data.qualityThreshold,
     numberingScheme: data.numberingScheme,
     species: data.species,
@@ -1206,10 +1360,9 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
   // will appear rather than hiding it. Read Quality charts Phred per read, so it
   // is dropped for a form that carries no quality.
   .sections((ctx) => {
-    const pattern = parsePattern(ctx.data.namePattern);
-    const nameId = pattern?.identityIsName ?? false;
+    const nameId = identityInfo(ctx.data).isName;
     const sections: Array<{ type: "link"; href: `/${string}`; label: string }> = [
-      { type: "link", href: "/", label: "Files" },
+      { type: "link", href: "/", label: isTableForm(ctx.data.form) ? "Table" : "Files" },
       { type: "link", href: "/qc", label: nameId ? "Sequence QC" : "Plate View" },
     ];
     // Read Quality charts Phred per read. A trace and a FASTQ carry it; both FASTA

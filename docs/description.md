@@ -5,7 +5,8 @@ annotated antibody sequences carrying their plate and well identity and a qualit
 for low-throughput discovery — hybridoma supernatants, single sorted B cells, phage picks — where
 every clone is one well on a plate and every well is read on a capillary sequencer. Sequences are
 accepted as Sanger traces — ABIF (`.ab1`, `.abi`, `.ab`) or SCF — or as FASTA (nucleotide or amino
-acid) or FASTQ files, gzipped or plain.
+acid) or FASTQ files, gzipped or plain. Sequences that are already called can also come as one table:
+CSV, TSV or XLSX, nucleotide or amino acid.
 
 The usual route for this material is a folder of files and a spreadsheet, reconciled by hand. This
 block takes both and keeps the link between them, so a binding measurement stays attached to the
@@ -22,6 +23,24 @@ Only files matching the pattern are imported. Files that do not match are shown 
 than dropped quietly, so you can see what will be left out before you import. Two files landing on
 the same plate, well, chain and direction are reported as a collision, and files that match nothing
 are listed on their own.
+
+## From A Table To Clones
+
+A table holds one clone per row. You say what its columns mean:
+
+- **Name:** a sequence ID, or a well with an optional plate. Wells also give you the plate map.
+- **Sequences:** a heavy and a light column, only one of them, or one column where the block detects
+  the chain.
+- **V and J genes:** optional, for amino acid tables. Names such as `IGHV3-23*01` are taken from the
+  table and are not checked against the sequence. For nucleotide tables, MiXCR finds the genes.
+- **Properties:** any other columns to carry to the results, such as affinity or expression.
+
+The block checks every row before you run it, and lists the rows it cannot use with the reason. Each
+name must stand for one clone, so the same name on two different rows stops the import. For XLSX, the
+first sheet is read.
+
+Use this block for a table of picked antibody clones. For TCR sequences, or for repertoire tables with
+counts per sample, use the `Import V(D)J Data` block.
 
 ## Per-Well Measurements
 
@@ -63,7 +82,7 @@ file with **Export AIRR** on the Results page, for tools outside the platform. I
 table: one row per clone and chain, in the same order. Each row is named by the clone label and the locus, for example `C-ABCDE|IGH`, and carries the
 clone label as `cell_id`, so readers that pair chains by cell pair the clone's heavy and light.
 The row also lists the clone's wells, their count, the mean read quality and every measurement
-from the sheet, with the same value the clones table shows.
+from the sheet or the table, with the same value the clones table shows.
 
 Trace reading, merging and alignment use Tracy, part of
 [GEAR Genomics](https://www.gear-genomics.com/) and developed at EMBL. Please cite:

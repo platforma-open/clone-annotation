@@ -3,7 +3,10 @@ import type {
   ImportFileHandle,
   PropertyType,
 } from "@platforma-open/milaboratories.clone-annotation.model";
-import { getFilePathFromHandle } from "@platforma-open/milaboratories.clone-annotation.model";
+import {
+  getFilePathFromHandle,
+  identityInfo,
+} from "@platforma-open/milaboratories.clone-annotation.model";
 import type { ListOption } from "@platforma-sdk/ui-vue";
 import {
   PlAlert,
@@ -27,19 +30,18 @@ import {
 } from "./properties";
 import type { Sheet } from "./sheet";
 import { readSheet } from "./sheet";
-import { compilePattern } from "./trace_set";
 
 const app = useApp();
 
 // A name-keyed set (a FASTA header or a per-file id, no well) identifies a clone
 // by its record id, not a plate and well. The sheet then maps on that id column,
 // and there is no plate to map.
-const pattern = computed(() => compilePattern(app.model.data.namePattern ?? "").pattern);
-const identityIsName = computed(() => pattern.value?.identityIsName ?? false);
+const identity = computed(() => identityInfo(app.model.data));
+const identityIsName = computed(() => identity.value.isName);
 const idLabel = computed(() => (identityIsName.value ? "Sequence ID" : "Well"));
 // A plate is mapped only when the files carry one. With no plate token the clone
 // is keyed on its within-file id alone, so a plate column would never match.
-const hasPlate = computed(() => pattern.value?.hasPlate ?? false);
+const hasPlate = computed(() => identity.value.hasPlate);
 const reactiveFileContent = ReactiveFileContent.useGlobal();
 
 /** What one column of the sheet does: become a property of that type, or stay out. */

@@ -230,6 +230,16 @@ def region_spans(bases: Dict[str, str], domain_offset: int) -> Dict[str, Tuple[i
     return spans
 
 
+def gene_call(record: Dict[str, object], gene: str) -> str:
+    """The best hit, or every gene a table names. There a name without an allele is left out
+    only where an allele of the same gene is named too."""
+    names = (record.get("tableGenes") or {}).get(gene)
+    if not names:
+        return record.get("%sHit" % gene, "")
+    with_allele = {n.split("*")[0] for n in names if "*" in n}
+    return ", ".join(n for n in names if n not in with_allele)
+
+
 def row(record: Dict[str, object]) -> Dict[str, object]:
     """One AIRR row from the record `annotate.py` builds per sequence.
 
@@ -253,9 +263,9 @@ def row(record: Dict[str, object]) -> Dict[str, object]:
         "productive": flag(record.get("productive")),
         # A light chain neither tool could call kappa or lambda has no single locus.
         "locus": record.get("locus", "") if record.get("locus") in LOCI else "",
-        "v_call": record.get("vHit", ""),
+        "v_call": gene_call(record, "v"),
         "d_call": "" if no_d else record.get("dHit", ""),
-        "j_call": record.get("jHit", ""),
+        "j_call": gene_call(record, "j"),
         "c_call": record.get("cHit", ""),
         "sequence_alignment": domain,
         "sequence_alignment_aa": aa.get("VDJRegion", ""),

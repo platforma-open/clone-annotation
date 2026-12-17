@@ -1,3 +1,6 @@
 # edlib: CDR3 edit distances, edit paths and the rescue's infix search
 # (many_reads.py).
 edlib==1.3.9.post1
+# openpyxl: XLSX tables (read_table.py). Not pinned: the run environment holds it only as a
+# dependency of another package, at the version that one brings.
+openpyxl

@@ -5,6 +5,7 @@ import type {
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   getFilePathFromHandle,
+  isTableForm,
   pathTail,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import type { PathPatternMatch } from "@platforma-open/milaboratories.clone-annotation.model";
@@ -23,6 +24,9 @@ export const FASTA_AA_EXTENSIONS = ["faa"];
 /** FASTQ, under the names it arrives with. */
 export const FASTQ_EXTENSIONS = ["fastq", "fq"];
 
+/** Tables, one clone per row. */
+export const TABLE_EXTENSIONS = ["csv", "tsv", "txt", "xlsx"];
+
 /** Every extension the picker offers. The form is guessed from the selection, so
  * the picker is not narrowed to one form up front. `gz` lets a gzipped read
  * through; the reader decompresses it by its magic bytes. */
@@ -31,6 +35,7 @@ export const ALL_EXTENSIONS = [
   ...FASTA_NT_EXTENSIONS,
   ...FASTA_AA_EXTENSIONS,
   ...FASTQ_EXTENSIONS,
+  ...TABLE_EXTENSIONS,
   "gz",
 ];
 
@@ -39,29 +44,63 @@ export const ALL_EXTENSIONS = [
 export { isMultiRecordForm } from "@platforma-open/milaboratories.clone-annotation.model";
 
 /** The form a selection looks like, from the file extensions. One set is one
- * form, so the majority wins and a trace is the default. A `.fasta` selection
- * guesses nucleotide; the scientist switches to amino acid in the dropdown, since
- * the two share an extension. */
+ * form, so the majority wins and a trace is the default. An extension that nucleotide
+ * and amino acid share guesses one of them; the scientist switches in the dropdown, and
+ * a table's own columns correct the guess once they are read (`suggestForm`). */
 export function guessForm(handles: ImportFileHandle[]): InputForm {
-  let fasta = 0;
-  let aa = 0;
-  let fastq = 0;
-  let trace = 0;
+  let guess: InputForm = "trace";
+  let most = 0;
+  const counts = new Map<InputForm, number>();
   for (const handle of handles) {
-    // A gzipped read keeps its real extension before a trailing .gz, so the .gz
-    // is dropped before the real extension is read.
-    let name = getFilePathFromHandle(handle).toLowerCase();
-    if (name.endsWith(".gz")) name = name.slice(0, -3);
-    const ext = name.split(".").pop() ?? "";
-    if (FASTQ_EXTENSIONS.includes(ext)) fastq++;
-    else if (FASTA_AA_EXTENSIONS.includes(ext)) aa++;
-    else if (FASTA_NT_EXTENSIONS.includes(ext)) fasta++;
-    else if (TRACE_EXTENSIONS.includes(ext)) trace++;
+    const form = formOf(handle);
+    if (form !== undefined) counts.set(form, (counts.get(form) ?? 0) + 1);
   }
-  if (aa > fasta && aa > fastq && aa > trace) return "fastaAa";
-  if (fastq > fasta && fastq > trace) return "fastqNt";
-  return fasta > trace ? "fastaNt" : "trace";
+  // In the order of the map, so a tie goes to the form listed first.
+  for (const form of new Set(FORM_BY_EXTENSION.values())) {
+    const count = counts.get(form) ?? 0;
+    if (count > most) [guess, most] = [form, count];
+  }
+  return guess;
 }
+
+function formOf(handle: ImportFileHandle): InputForm | undefined {
+  // A gzipped read keeps its real extension before a trailing .gz, so the .gz
+  // is dropped before the real extension is read.
+  let name = getFilePathFromHandle(handle).toLowerCase();
+  if (name.endsWith(".gz")) name = name.slice(0, -3);
+  return FORM_BY_EXTENSION.get(name.split(".").pop() ?? "");
+}
+
+/**
+ * The set after a pick, and its form when the pick starts a new one. A table is a set of its
+ * own, so it replaces what was there. A folder of reads often holds a sample sheet or a
+ * notes file, so beside reads a table file is left out.
+ */
+export function addToSelection(
+  current: readonly ImportFileHandle[],
+  form: InputForm,
+  picked: ImportFileHandle[],
+): { files: ImportFileHandle[]; form?: InputForm } {
+  const guess = guessForm(picked);
+  const startsNew = current.length === 0 || isTableForm(form) || isTableForm(guess);
+  const files = startsNew ? picked : [...new Set([...current, ...picked])];
+  return {
+    files: isTableForm(guess) ? files : files.filter((h) => !isTableForm(formOf(h))),
+    ...(startsNew ? { form: guess } : {}),
+  };
+}
+
+const FORM_BY_EXTENSION = new Map<string, InputForm>(
+  (
+    [
+      [TRACE_EXTENSIONS, "trace"],
+      [FASTA_NT_EXTENSIONS, "fastaNt"],
+      [FASTQ_EXTENSIONS, "fastqNt"],
+      [FASTA_AA_EXTENSIONS, "fastaAa"],
+      [TABLE_EXTENSIONS, "tableAa"],
+    ] as const
+  ).flatMap(([extensions, form]) => extensions.map((e) => [e, form] as const)),
+);
 
 export type SelectedFile = {
   handle: ImportFileHandle;

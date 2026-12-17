@@ -20,6 +20,8 @@ RECEPTOR := "IG"
 
 FEATURES := ["VDJRegion", "FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
 ALPHABETS := { aa: "aminoacid", nt: "nucleotide" }
+// A map has no order, and the priorities below follow the order of this list.
+SHORT := ["aa", "nt"]
 GENES := [
 	{ gene: "vGene", hit: "vHit", reference: "VGene", label: "V" },
 	{ gene: "dGene", hit: "dHit", reference: "DGene", label: "D" },
@@ -157,7 +159,7 @@ sequenceColumns := func(scheme, chains, ...opts) {
 	priority := 46900
 	for chain in chains {
 		for f in FEATURES {
-			for short, alphabet in ALPHABETS {
+			for short in SHORT {
 				// An amino-acid set has no nucleotide, so only the aa columns exist.
 				if aminoAcid && short == "nt" {
 					continue
@@ -174,7 +176,7 @@ sequenceColumns := func(scheme, chains, ...opts) {
 					extra["pl7.app/vdj/isAssemblingFeature"] = "true"
 				}
 				domain := maps.merge({
-					"pl7.app/alphabet": alphabet,
+					"pl7.app/alphabet": ALPHABETS[short],
 					"pl7.app/vdj/feature": f
 				}, chainDomain(chain))
 				if f != "VDJRegion" {
@@ -201,7 +203,13 @@ sequenceColumns := func(scheme, chains, ...opts) {
 
 // The same names as MiXCR's clonotyping blocks: the gene without its allele is
 // shown, the hit with its allele is offered.
-geneColumns := func(chains) {
+//
+// `named` is the gene columns a table fills, as {side: {vGene: true}}. Only these are
+// returned then. They are marked with where the gene comes from by an annotation and not a
+// domain key: blocks that take any V gene must find them, and the mark is not part of what
+// the column is.
+geneColumns := func(chains, ...opts) {
+	named := len(opts) > 0 ? opts[0] : undefined
 	columns := []
 	priority := 45000
 	for chain in chains {
@@ -210,6 +218,16 @@ geneColumns := func(chains) {
 				{ column: g.gene, name: "pl7.app/vdj/geneHit", label: " Gene", visibility: "default" },
 				{ column: g.hit, name: "pl7.app/vdj/geneHitWithAllele", label: " Hit with Allele", visibility: "optional" }
 			] {
+				if !is_undefined(named) && named[SIDE[chain]][variant.column] != true {
+					continue
+				}
+				extra := {
+					"pl7.app/label": LABEL[chain] + " " + g.label + variant.label,
+					"pl7.app/isDiscreteFilter": "true"
+				}
+				if !is_undefined(named) {
+					extra["pl7.app/vdj/geneSource"] = "inputTable"
+				}
 				columns = append(columns, {
 					column: SIDE[chain] + "_" + variant.column,
 					allowNA: true,
@@ -218,10 +236,7 @@ geneColumns := func(chains) {
 						valueType: "String",
 						domain: maps.merge({ "pl7.app/vdj/reference": g.reference },
 							chainDomain(chain)),
-						annotations: a(string(priority), variant.visibility, {
-							"pl7.app/label": LABEL[chain] + " " + g.label + variant.label,
-							"pl7.app/isDiscreteFilter": "true"
-						})
+						annotations: a(string(priority), variant.visibility, extra)
 					}
 				})
 				priority = priority - 10
@@ -659,7 +674,7 @@ subRegionColumns := func(chains, subRegions) {
 			if CHAIN_OF[sub.side] != chain {
 				continue
 			}
-			for short, alphabet in ALPHABETS {
+			for short in SHORT {
 				columns = append(columns, {
 					column: SIDE[chain] + "_sub_" + sub.name + "_" + short,
 					allowNA: true,
@@ -668,7 +683,7 @@ subRegionColumns := func(chains, subRegions) {
 						name: "pl7.app/vdj/sequence",
 						valueType: "String",
 						domain: maps.merge({
-							"pl7.app/alphabet": alphabet,
+							"pl7.app/alphabet": ALPHABETS[short],
 							"pl7.app/vdj/feature": sub.name
 						}, chainDomain(chain)),
 						annotations: a(string(priority), short == "aa" ? "default" : "optional", {
@@ -749,6 +764,7 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	withParent := len(opts) > 3 && opts[3] == true
 	subRegions := len(opts) > 4 && !is_undefined(opts[4]) ? opts[4] : []
 	manyReads := len(opts) > 5 && opts[5] == true
+	genes := len(opts) > 6 && !is_undefined(opts[6]) ? opts[6] : {}
 	chains := CHAINS
 	if !is_undefined(sides) {
 		chains = []
@@ -759,8 +775,11 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	columns := [cloneIdColumn(), wellsColumn(nameId), pairingColumn()]
 	columns = addAll(columns, sequenceColumns(scheme, chains, aminoAcid))
 	// The gene, germline, flank and segment columns all come from MiXCR, which
-	// does not run for an amino-acid set: no nucleotide, no germline (R31).
-	if !aminoAcid {
+	// does not run for an amino-acid set: no nucleotide, no germline (R31). A table of
+	// amino acids can name its own genes.
+	if aminoAcid {
+		columns = addAll(columns, geneColumns(chains, genes))
+	} else {
 		columns = addAll(columns, geneColumns(chains))
 		columns = addAll(columns, germlineColumns(chains))
 	}

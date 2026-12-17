@@ -1,13 +1,18 @@
 <script setup lang="ts">
+import type { TableRows } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   DEFAULT_NAME,
   defaultQualityThreshold,
   EXPORT_WELLS_OPTIONS,
+  identityInfo,
   isManyReadsForm,
+  isTableForm,
   NUMBERING_SCHEME_OPTIONS,
   recordCheckKeyFor,
   recordCheckPending,
   SPECIES_OPTIONS,
+  tableIssues,
+  tableRowsRequest,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   PlAlert,
@@ -17,6 +22,7 @@ import {
   PlEditableTitle,
   PlNumberField,
   PlSlideModal,
+  ReactiveFileContent,
 } from "@platforma-sdk/ui-vue";
 import { computed } from "vue";
 import { useApp } from "./app";
@@ -24,7 +30,11 @@ import FilesTable from "./FilesTable.vue";
 import ImportDialog from "./ImportDialog.vue";
 import LeadsSettings from "./LeadsSettings.vue";
 import PropertiesDialog from "./PropertiesDialog.vue";
+import { tableState } from "./table_state";
+import TableNotices from "./TableNotices.vue";
+import TableRowsTable from "./TableRowsTable.vue";
 import { compilePattern, describeCombined, describeSelection } from "./trace_set";
+import { uploadErrorReason } from "./upload_error";
 
 const app = useApp();
 
@@ -52,15 +62,47 @@ const checkingFiles = computed(() => recordCheckPending(app.model.data));
 
 // A checked file that can't be uploaded (moved, deleted or changed after it was
 // picked) fails for good, so the check never runs and Run stays off. Says why,
-// instead of "Checking" with no end. The upload error names a missing file's path but
-// not a changed file, so the message names neither. Any other error gets one general
-// reason: its raw text can be long and means little to the user.
+// instead of "Checking" with no end.
 const uploadError = computed(() => {
   const message = app.model.outputErrors.recordCheckImports?.message;
-  if (message === undefined) return undefined;
-  if (message.includes("MTimeError")) return "a file changed after it was picked";
-  if (message.includes("NoFileForUploading")) return "a file is no longer where it was picked from";
-  return "a file could not be uploaded";
+  return message === undefined ? undefined : uploadErrorReason(message);
+});
+
+const isTable = computed(() => isTableForm(app.model.data.form));
+
+// A table: why Run is off. The other findings are in the import dialog.
+const table = computed(() =>
+  isTable.value ? tableState(app.model.data, app.model.outputs, app.model.outputErrors) : undefined,
+);
+const tableErrors = computed(() => table.value?.notices.filter((n) => n.type === "error") ?? []);
+const tableIssue = computed(() =>
+  app.model.data.traceFiles.length > 0 ? tableIssues(app.model.data)[0] : undefined,
+);
+
+// A table whose rows have names holds sequences, not wells.
+const namedTable = computed(() => isTable.value && identityInfo(app.model.data).isName);
+const exportOptions = computed(() =>
+  EXPORT_WELLS_OPTIONS.map((o) =>
+    namedTable.value ? { ...o, label: o.label.replace("wells", "sequences") } : o,
+  ),
+);
+
+// The rows of the table, for the columns mapped now. Until they are listed, the file is
+// one row of the files table.
+const reactiveFileContent = ReactiveFileContent.useGlobal();
+const tableRows = computed(() => {
+  const { form, traceFiles, tableMapping } = app.model.data;
+  const file = traceFiles[0];
+  if (form === undefined || !isTableForm(form) || file === undefined) return undefined;
+  const key = tableRowsRequest(file, form, tableMapping)?.key;
+  const listed = reactiveFileContent.getContentJson<TableRows>(
+    app.model.outputs.tableRows?.handle,
+  )?.value;
+  if (tableMapping === undefined || key === undefined || listed?.key !== key) return undefined;
+  const { rows, absent } = listed;
+  return rows.length > 0
+    ? { rows, absent, total: listed.total, mapping: tableMapping, file }
+    : undefined;
 });
 </script>
 
@@ -115,8 +157,32 @@ const uploadError = computed(() => {
       might not be the best choice for this data
     </PlAlert>
 
+    <TableNotices v-if="tableErrors.length" :notices="tableErrors" />
+    <PlAlert v-else-if="tableIssue" type="info" data-testid="table-issue-alert">
+      <template v-if="table?.waiting">
+        Checking the table. Run is available once the check is done.
+      </template>
+      <template v-else>Run is off: {{ tableIssue }}. Open Add Files to change it.</template>
+    </PlAlert>
+
+    <PlAlert
+      v-if="tableRows && tableRows.total > tableRows.rows.length"
+      type="info"
+      data-testid="table-cut-alert"
+    >
+      The first {{ tableRows.rows.length }} of {{ tableRows.total }} rows are listed. The run reads
+      all of them.
+    </PlAlert>
+
     <div class="grid-area">
-      <FilesTable :files="files" />
+      <TableRowsTable
+        v-if="tableRows"
+        :rows="tableRows.rows"
+        :absent="tableRows.absent"
+        :mapping="tableRows.mapping"
+        :file="tableRows.file"
+      />
+      <FilesTable v-else :files="files" />
     </div>
 
     <ImportDialog v-if="app.showImportDialog" />
@@ -161,6 +227,7 @@ const uploadError = computed(() => {
     </PlDropdown>
 
     <PlNumberField
+      v-if="!isTable"
       v-model="app.model.data.qualityThreshold"
       label="Quality threshold"
       data-testid="settings-quality-threshold"
@@ -184,14 +251,19 @@ const uploadError = computed(() => {
 
     <PlDropdown
       v-model="app.model.data.exportWells"
-      :options="EXPORT_WELLS_OPTIONS"
+      :options="exportOptions"
       :required="true"
       :error="!app.model.data.exportWells ? 'Export is required' : undefined"
       label="Export"
       data-testid="settings-export-wells"
     >
       <template #tooltip>
-        Which wells to pass on to the next blocks, based on their verdict in Plate View.
+        <template v-if="namedTable">
+          Which sequences to pass on to the next blocks, based on their verdict in Sequence QC.
+        </template>
+        <template v-else>
+          Which wells to pass on to the next blocks, based on their verdict in Plate View.
+        </template>
       </template>
     </PlDropdown>
 

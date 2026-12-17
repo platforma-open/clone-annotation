@@ -43,7 +43,7 @@
     },
     "meta": {
       "title": "Clone Annotation",
-      "description": "Annotate picked clones from Sanger traces, FASTA or FASTQ, with clone identity and quality control.",
+      "description": "Annotate picked clones from Sanger traces, FASTA, FASTQ or a CSV, TSV or XLSX table, with clone identity and quality control.",
       "longDescription": "file:../docs/description.md",
       "logo": "file:logos/block-logo.png",
       "organization": {

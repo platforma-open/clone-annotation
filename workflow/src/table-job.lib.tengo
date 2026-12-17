@@ -1,0 +1,28 @@
+// The job that reads a table, with the table staged in it. The caller adds the mode.
+
+assets := import("@platforma-sdk/workflow-tengo:assets")
+exec := import("@platforma-sdk/workflow-tengo:exec")
+
+f := exec.formula
+
+tableSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:read-table")
+
+// The content decides the format, so the staged name says nothing about it.
+tableName := "table"
+
+reader := func(table) {
+	return exec.builder().
+		software(tableSw).
+		addFile(tableName, table, { tag: "table" }).
+		printErrStreamToStdout().
+		// The whole table is held as text. A workbook is a zip, so it grows several times over.
+		resources({ queue: "medium", onCPU: {
+			cpu: 1,
+			ram: f.size("table").times(40).between(f.gib(2), f.gib(16)).staticFallback(f.gib(4))
+		} })
+}
+
+export {
+	tableName: tableName,
+	reader: reader
+}

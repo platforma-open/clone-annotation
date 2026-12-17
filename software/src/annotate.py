@@ -16,6 +16,7 @@ import csv
 import difflib
 import hashlib
 import json
+import math
 import pathlib
 import re
 import sys
@@ -97,6 +98,9 @@ FAILED_REASONS = ["Low read quality", NO_CONSENSUS, NAMED_ABSENT, "Annotation fa
 WARNING_REASONS = ["Mixed sequence", "Chain label disagrees", CHAIN_SWAPPED, "Ambiguous pairing",
                    OTHER_CHAIN, NAMED_MINORITY]
 
+# What the report lists row by row. A table can be long, so its inline report goes without.
+PER_ROW_LISTS = {"wells", "notNumbered", "notAligned", "unpaired", "chainMismatch"}
+
 # Which reasons a form can give: the calling stage's only for many-reads sets, which in
 # turn have no stop-only "Non productive", no double peaks and no "Low read quality" (a
 # sequence without reads gets "No consensus"). Of those, some need file names giving
@@ -105,6 +109,8 @@ MANY_READS_ONLY = {NO_CONSENSUS, FRAMESHIFT, STOP_CODON, COMPETING, LOW_SHARE, F
                    OTHER_CHAIN, NAMED_ABSENT, NAMED_MINORITY, CHAIN_SWAPPED}
 NOT_MANY_READS = {"Non productive", "Mixed sequence", "Low read quality", "Chain label disagrees"}
 CHAIN_NAME_ONLY = {CHAIN_SWAPPED, OTHER_CHAIN, NAMED_ABSENT, NAMED_MINORITY}
+# A table has no reads, so it has no quality and no double peaks.
+NOT_TABLE = {"Low read quality", "Mixed sequence"}
 
 # Which well verdicts reach the variants and abundance tables. None lets every well through.
 EXPORT_VERDICTS = {"passed": {PASSED}, "passedAndWarning": {PASSED, WARNING}, "all": None}
@@ -140,6 +146,18 @@ REASON_HELP = {
 }
 
 
+# The same reasons for a table, which has sequences and no reads or file names.
+TABLE_REASON_HELP = {
+    "Annotation failed": "No variable domain was found in the sequence, or the sequence has "
+                         "letters that do not belong in it.",
+    "Incomplete domain": "The variable domain stops before CDR3 or FR4.",
+    "Missing chain": "Only one of the two chains is in the row, or only one was annotated.",
+    "Chain label disagrees": "The sequence is in the column of one chain and looks like the other.",
+    "Ambiguous pairing": "There is more than one candidate for a chain, so the pair cannot be "
+                         "chosen.",
+}
+
+
 class CallSettings:
     """The calling stage's cut-offs for a many-reads set. The call needs at least
     `min_share` of its side's reads, a second productive entry under `max_ratio` of its
@@ -163,7 +181,7 @@ def _percent(share):
     return "half" if share == 0.5 else "%g %%" % (100 * share)
 
 
-def reason_help(many_reads=False, settings=None, chains_declared=False):
+def reason_help(many_reads=False, settings=None, chains_declared=False, table=False):
     """The reasons the set's form can give, in priority order, with their verdict and
     what each means. A many-reads set without chain names leaves out the reasons that
     need them."""
@@ -184,6 +202,9 @@ def reason_help(many_reads=False, settings=None, chains_declared=False):
                                 else set())
              | (set() if chains_declared else CHAIN_NAME_ONLY)
              if many_reads else MANY_READS_ONLY)
+    if table:
+        texts.update(TABLE_REASON_HELP)
+        leave = leave | NOT_TABLE | (set() if chains_declared else {"Chain label disagrees"})
     return ([{"label": r, "verdict": FAILED, "help": texts[r]} for r in FAILED_REASONS
              if r not in leave]
             + [{"label": r, "verdict": WARNING, "help": texts[r]} for r in WARNING_REASONS
@@ -1507,6 +1528,10 @@ def write_sequences(path, annotations, sequences, properties):
 SIDES = {"H": "heavy", "B": "heavy", "D": "heavy",
          "KL": "light", "A": "light", "G": "light"}
 
+# The same for the first letters of a gene name.
+GENE_SIDE = {"IGH": "heavy", "TRB": "heavy", "TRD": "heavy",
+             "IGK": "light", "IGL": "light", "TRA": "light", "TRG": "light"}
+
 # Mirrored on both sides of a clone. Identity stays unprefixed. The germline and
 # mutation fields after jHit are the mixcr-clonotyping per-clone columns: C gene
 # and isotype, whether the chain is productive, and the somatic hypermutation of
@@ -1537,6 +1562,54 @@ def sides_found(annotations):
     seen = {SIDES.get(e.get("observedChain", "")) for e in annotations if not e.get("straySide")}
     found = [side for side in ("heavy", "light") if side in seen]
     return found or ["heavy", "light"]
+
+
+def gene_fields(calls):
+    """The gene columns of genes a table names. The hit holds the names with an allele.
+    Several names stay together: which one is right is not known here."""
+    fields = {}
+    for gene, names in calls.items():
+        bare = dict.fromkeys(n.split("*")[0] for n in names)
+        fields[gene + "Gene"] = ", ".join(bare)
+        fields[gene + "Hit"] = ", ".join(n for n in names if "*" in n)
+    return fields
+
+
+def set_table_genes(entry, calls, construct=False):
+    """The genes the table names for a sequence. An scFv's two domains share one cell, so
+    each takes the names of its own side, and a name that gives no side goes to neither."""
+    if construct:
+        side = SIDES.get(entry["observedChain"])
+        calls = {gene: [n for n in names if GENE_SIDE.get(n[:3]) == side]
+                 for gene, names in calls.items()}
+    entry["tableGenes"] = calls
+    entry.update(gene_fields(calls))
+
+
+def with_genes_of_all(members, side):
+    """One side of a clone as its first well has it, with the table's genes of every well:
+    the rows of one clone can name different ones. A row with its chains swapped brings the
+    other side's gene columns, which can be more or fewer."""
+    first = members[0][side]
+    calls = [m[side]["tableGenes"] for m in members if m[side] and "tableGenes" in m[side]]
+    if not first or not calls:
+        return first
+    merged = {gene: list(dict.fromkeys(n for c in calls for n in c.get(gene, [])))
+              for gene in dict.fromkeys(g for c in calls for g in c)}
+    return dict(first, tableGenes=merged, **gene_fields(merged))
+
+
+def genes_found(annotations):
+    """The gene columns a table fills on each side of a clone, as {side: {vGene: true}}. Read
+    from the sequences and not from the mapping: a light chain in the heavy column brings
+    that column's genes to the light side."""
+    found = {"heavy": {}, "light": {}}
+    for entry in annotations:
+        side = SIDES.get(entry.get("observedChain", ""))
+        for gene, names in entry.get("tableGenes", {}).items():
+            if side and names:
+                found[side].update({gene + "Gene": True, gene + "Hit": True})
+    return found
 
 
 def pair_columns():
@@ -1647,6 +1720,14 @@ def write_pairs(path, annotations, sequences, verdicts=()):
             )
 
 
+def rounded(number):
+    """Four decimals, or six significant digits where that is finer: an affinity in mol/L
+    is far below four decimals."""
+    if not number or not math.isfinite(number):
+        return number
+    return round(number, max(4, 5 - math.floor(math.log10(abs(number)))))
+
+
 def summarise(values):
     """What a set of numbers can honestly be reduced to.
 
@@ -1668,9 +1749,9 @@ def summarise(values):
               else (numbers[middle - 1] + numbers[middle]) / 2)
     return {
         "min": numbers[0],
-        "median": round(median, 4),
+        "median": numbers[0] if numbers[0] == numbers[-1] else rounded(median),
         "max": numbers[-1],
-        "mean": round(sum(numbers) / len(numbers), 4),
+        "mean": numbers[0] if numbers[0] == numbers[-1] else rounded(sum(numbers) / len(numbers)),
     }
 
 
@@ -1698,15 +1779,20 @@ def property_value(values, plate, well):
 
     The UI (`propertyKey` in the model) keys on plate and well together only when
     the files carry a real plate, and on the within-file id alone otherwise. So
-    both forms are tried. This is safe because a bare-id key exists only when
-    there is no real plate: in that case there is one plate (or synthesised file
-    labels, which the plate-and-well form never matches), so the id-alone form
-    cannot pull one plate's value onto another plate's clone.
+    both forms are tried. `keyed_by_plate` keeps the id-alone form from pulling one
+    plate's value onto another plate's clone.
     """
     v = values.get(plate + "\u0000" + well)
     if v is None:
         v = values.get(well)
     return v
+
+
+def keyed_by_plate(properties):
+    """The values that name a plate. A sheet imported before the set had plates is keyed on
+    the well alone, and that well can be on every plate."""
+    return [dict(p, values={k: v for k, v in p["values"].items() if "\u0000" in k})
+            for p in properties]
 
 
 def clone_columns(properties):
@@ -1903,7 +1989,8 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
             row = [key, labels[key], ", ".join(well_name(m, name_identity) for m in members), len(members),
                    first["status"]]
             row += best_verdict(members, by_well)
-            row += side_cells(first["heavy"], by_id) + side_cells(first["light"], by_id)
+            row += side_cells(with_genes_of_all(members, "heavy"), by_id)
+            row += side_cells(with_genes_of_all(members, "light"), by_id)
 
             for i, prop in enumerate(properties):
                 # Each value keeps its well, so a well nobody measured shows by
@@ -1943,10 +2030,9 @@ def write_airr(path, annotations, sequences, properties, inputs, accepted=None,
 
     def rows():
         for members in sorted(groups.values(), key=lambda g: -len(g)):
-            first = members[0]
             label = labels[keys[id(members)]]
             for side in ("heavy", "light"):
-                entry = first.get(side)
+                entry = with_genes_of_all(members, side)
                 if not entry:
                     continue
                 record = dict(entry)
@@ -2179,6 +2265,7 @@ def write_plates(path, plates):
 # a half-filled plate reads as half-filled rather than as a small full one.
 STANDARD_LAYOUTS = [(8, 12), (16, 24)]
 NO_FILE = "No file"
+NO_ROW = "No row"
 WELL_SIDE_FIELDS = ["meanQuality", "length", "mixedPositions"]
 # Per side, from the sequence, for many-reads forms (nanopore); empty for the others.
 WELL_SIDE_MANY_READS = ["callShare", "consensuses", "usedMeanQuality"]
@@ -2216,11 +2303,12 @@ def well_columns(properties):
     return cols + WELL_MANY_READS + ["prop_%d" % i for i in range(len(properties))]
 
 
-def write_wells(path, verdicts, annotations, sequences, properties, well_stats=None):
+def write_wells(path, verdicts, annotations, sequences, properties, well_stats=None,
+                empty=NO_FILE):
     """One row per well of every plate, the plate map's data.
 
     Every well of the plate's layout gets a row, so a dead row or edge shows as
-    a gap rather than as a smaller plate. A well with no file reads "No file".
+    a gap rather than as a smaller plate. A well the set does not hold reads `empty`.
     Each chain's values sit in its own column, by the side the sequence itself
     shows. A well named off the grid has no place to go and is left out.
     `well_stats` (many-reads sets) holds each well's read quality and length, by
@@ -2255,7 +2343,7 @@ def write_wells(path, verdicts, annotations, sequences, properties, well_stats=N
                     row = row_label(r)
                     well, w = placed.get((plate, (row, c)), (None, None))
                     cells = [plate or NO_PLATE, row, c,
-                             w["verdict"] if w else NO_FILE, w["reason"] if w else NO_FILE]
+                             w["verdict"] if w else empty, w["reason"] if w else empty]
                     for side in ("heavy", "light"):
                         entry = sides.get((plate, well, side)) if well else None
                         sequence = by_id.get(entry["id"], {}) if entry else {}
@@ -2301,6 +2389,8 @@ def main(argv=None):
                    help="The exported sequences as an AIRR Rearrangement TSV")
     p.add_argument("--out_sides", required=False,
                    help="The clone sides the set has sequences for, as a JSON list")
+    p.add_argument("--out_genes", required=False,
+                   help="The gene columns a table fills on each clone side, as JSON")
     p.add_argument("--out_pairing", required=False,
                    help="The run's pairing mode, as a JSON string: construct for scFv reads, "
                         "else declared")
@@ -2308,7 +2398,12 @@ def main(argv=None):
                    help="Each kept read's bases and mixed positions, as JSON")
     p.add_argument("--export", choices=sorted(EXPORT_VERDICTS), default="passed",
                    help="Which well verdicts reach the variants and abundance tables")
-    p.add_argument("--properties", required=False, help="Mapped sheet columns, as JSON")
+    p.add_argument("--properties", nargs="+", default=[],
+                   help="Mapped property columns, as JSON; the columns of several files follow "
+                        "each other in the order given")
+    p.add_argument("--plate-in-key", action="store_true",
+                   help="Clones are keyed by plate and well, so a property value without a plate "
+                        "reaches none")
     p.add_argument("--pair-by-side", action="store_true",
                    help="A many-reads set whose file names give no chain: pair a well's "
                         "heavy and light sequences when the set holds both sides")
@@ -2323,6 +2418,8 @@ def main(argv=None):
     p.add_argument("--amino-acid", action="store_true",
                    help="The set is amino acid: no nucleotide and no germline, and clones "
                         "collapse on the amino-acid VDJRegion, not the nucleotide one")
+    p.add_argument("--table", action="store_true",
+                   help="The set is a table of sequences, so the report speaks of no files or reads")
     p.add_argument("--multi-consensus", action="store_true",
                    help="A many-reads set: each sequence lists candidate consensuses, and the "
                         "calling stage picks one per side")
@@ -2653,6 +2750,8 @@ def main(argv=None):
                 own = whole if constant_side(whole) == SIDES.get(pick[0]) else {}
                 join_mixcr(entry, chosen + SCFV_ID_SEP + pick[0], where,
                            sequence.get("source"), constant_hit=own)
+                if "genes" in sequence:
+                    set_table_genes(entry, sequence["genes"], construct=True)
                 remember(entry, nucleotide, chosen + SCFV_ID_SEP + pick[0])
                 annotations.append(entry)
         else:
@@ -2666,6 +2765,8 @@ def main(argv=None):
                 if sequence.get("source") != "none":
                     not_numbered.append(where.strip())
             join_mixcr(entry, chosen, where, sequence.get("source"))
+            if "genes" in sequence:
+                set_table_genes(entry, sequence["genes"])
             remember(entry, nucleotide, chosen)
             annotations.append(entry)
 
@@ -2708,9 +2809,10 @@ def main(argv=None):
                                                  args.pair_min_well_share):
         mark_stray_sides(annotations, args.pair_min_well_share)
 
-    properties = (
-        json.loads(pathlib.Path(args.properties).read_text()) if args.properties else []
-    )
+    properties = [p for path in args.properties
+                  for p in json.loads(pathlib.Path(path).read_text())]
+    if args.plate_in_key:
+        properties = keyed_by_plate(properties)
     verdicts = well_verdicts(annotations, sequences)
     if args.out_sequences_tsv:
         write_sequences(args.out_sequences_tsv, annotations, sequences, properties)
@@ -2734,7 +2836,8 @@ def main(argv=None):
     if args.out_abundance_tsv:
         write_abundance(args.out_abundance_tsv, annotations, accepted, args.amino_acid)
     if args.out_trace_reads_tsv:
-        write_trace_reads(args.out_trace_reads_tsv, annotations, sequences,
+        # A table has no traces to show, and a row per chain would not fit an inline value.
+        write_trace_reads(args.out_trace_reads_tsv, [] if args.table else annotations, sequences,
                           trace_report.get("reads", []), accepted, args.amino_acid)
     # A file Tracy could not read is set aside without ever becoming a read.
     called = {r["path"] for r in trace_report.get("reads", [])}
@@ -2752,11 +2855,13 @@ def main(argv=None):
         write_plates(args.out_plates_tsv, plates)
     if args.out_wells_tsv:
         write_wells(args.out_wells_tsv, verdicts, annotations, sequences, properties,
-                    (read_stats or {}).get("wells"))
+                    (read_stats or {}).get("wells"), NO_ROW if args.table else NO_FILE)
 
     sides = sides_found(annotations)
     if args.out_sides:
         pathlib.Path(args.out_sides).write_text(json.dumps(sides))
+    if args.out_genes:
+        pathlib.Path(args.out_genes).write_text(json.dumps(genes_found(annotations), sort_keys=True))
 
     # scFv reads were split into two domains of one molecule, so their chains are a
     # construct pair; anything else the set pairs by the well is declared.
@@ -2777,7 +2882,7 @@ def main(argv=None):
         "collapse": collapse,
         "wells": verdicts,
         "total": total,
-        "reasonHelp": reason_help(args.multi_consensus, settings, args.chains_declared),
+        "reasonHelp": reason_help(args.multi_consensus, settings, args.chains_declared, args.table),
     }
     pathlib.Path(args.out).write_text(
         json.dumps({**summary, "annotations": annotations}, indent=2)
@@ -2785,7 +2890,9 @@ def main(argv=None):
     if args.out_consensuses:
         write_consensuses(args.out_consensuses, annotations)
     if args.out_summary:
-        pathlib.Path(args.out_summary).write_text(json.dumps(summary, separators=(",", ":")))
+        # An inline value has a limit of 3 MiB.
+        inline = {k: v for k, v in summary.items() if not (args.table and k in PER_ROW_LISTS)}
+        pathlib.Path(args.out_summary).write_text(json.dumps(inline, separators=(",", ":")))
     print(
         "%d sequences, %d numbered, %d aligned"
         % (

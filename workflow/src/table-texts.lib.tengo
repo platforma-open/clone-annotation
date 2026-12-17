@@ -1,0 +1,221 @@
+text := import("text")
+
+// What the column settings become for a table of sequences. A table has no reads, no
+// quality and no file names, and its rows are wells only where a well column is mapped. The
+// settings are written for sets of files, so the columns a table cannot fill go, and the
+// labels and tooltips that speak of files and reads are replaced.
+
+// Keyed by the column, without its side (`heavy_source`).
+DROPPED := {
+	source: true, meanQuality: true, qualityScale: true, mismatches: true, extraReads: true,
+	mixedPositions: true, usableReadsShare: true, mergedShare: true
+}
+// Nothing to show where the mapping names no chain.
+CHAIN_LABEL := { fileChain: true, chainMismatch: true }
+
+LABELS := {
+	fileChain: "Chain in Table",
+	flank5Nt: "nt before the Domain",
+	flank3Nt: "nt after the Domain",
+	unusualFlank: "Extra Sequence Beyond Domain"
+}
+
+HELP := {
+	fileChain: "The chain of the column the sequence is in. Checked against the sequence.",
+	pairStatus: "How the two chains relate: Paired, Unpaired, Ambiguous, Single domain or No sequence.",
+	pairedWith: "The other chain, when the two are paired.",
+	chainMismatch: "\"yes\" when the sequence is in the column of one chain and looks like the other.",
+	frame: "The reading frame the domain was found in. 0 to 2 are the sequence as it is, and 3 to 5 its reverse complement.",
+	note: "What is wrong with the sequence in the table.",
+	regionStatus: "\"Annotated\" when ANARCI found a whole variable domain, \"Truncated\" when it numbered one whose FR1 or FR4 is clipped, \"Failed\" when it found none, \"From reference\" when the sequence covers a reference end to end and the domain is taken from that.",
+	wells: "The wells of the table with this clone.",
+	wellCount: "How many wells of the table have this clone.",
+	passed: "Wells where every chain is annotated and productive. For paired material, both chains are present and paired.",
+	heavyPassed: "Wells with a heavy chain that is annotated and productive, whatever the other chain did.",
+	lightPassed: "Wells with a light chain that is annotated and productive, whatever the other chain did.",
+	warning: "Probably usable, but check them first. Reasons: Chain label disagrees, Ambiguous pairing.",
+	failed: "No usable antibody. Reasons: Annotation failed, Incomplete domain, Non productive, Missing chain. A missing germline is not a failure."
+}
+
+// Genes of an amino-acid table are the table's own. MiXCR calls those of a nucleotide one.
+GENE := {
+	vGene: "The V gene named in the table.", vHit: "The V gene named in the table, with its allele. Empty when it has none.",
+	jGene: "The J gene named in the table.", jHit: "The J gene named in the table, with its allele. Empty when it has none."
+}
+CLONE_PAIR_STATUS := "The pairing of the first well behind the clone."
+// Without a named chain, no label can disagree.
+WARNING_DETECTED := "Probably usable, but check them first. Reason: Ambiguous pairing."
+NOT_CHECKED := " It is not checked against the sequence."
+SEVERAL_GENES := " Where the rows of a clone name different genes, all of them are listed."
+
+SEQUENCE_PREFIX := "pl7.app/vdj/sequence/"
+QC_PREFIX := "pl7.app/vdj/qc/"
+CLONE_PREFIX := "pl7.app/vdj/clone/"
+PAIR_PREFIX := "pl7.app/vdj/pair/"
+
+GENE_PREFIX := "pl7.app/vdj/geneHit"
+
+AMINO_ACID_CHAIN := "The chain ANARCI found in the sequence."
+
+// For rows with names. The longest first: each is replaced wherever it stands.
+NAMED_WORDS := [
+	["One found on two plates counts on each.", ""],
+	[" on the plate", " in the table"],
+	["Wells", "Sequences"], ["wells", "sequences"], ["Well", "Sequence"], ["well", "sequence"]
+]
+
+// `heavy_source` is `source` of a side. Undefined side for a column of its own.
+fieldOf := func(column) {
+	for side in ["heavy_", "light_"] {
+		if text.has_prefix(column, side) {
+			return { side: side == "heavy_" ? "Heavy " : "Light ", field: column[len(side):] }
+		}
+	}
+	return { side: "", field: column }
+}
+
+// The gene columns of the Sequences table, as {vGene: true}: one row per sequence, so the
+// side does not matter. Which side of a clone they fill is known only after the run.
+geneFields := func(mapping) {
+	out := {}
+	if is_undefined(mapping.genes) {
+		return out
+	}
+	for slot, genes in mapping.genes {
+		for gene in ["v", "j"] {
+			if !is_undefined(genes[gene]) {
+				out[gene + "Gene"] = true
+				out[gene + "Hit"] = true
+			}
+		}
+	}
+	return out
+}
+
+// `settings` is what a `settings` function of this package returns. `named`: the rows
+// have names, not wells. `chainsDeclared`: the mapping says which chain a column holds.
+apply := func(settings, named, aminoAcid, chainsDeclared) {
+	columns := []
+	for c in settings.columns {
+		name := c.spec.name
+		parts := fieldOf(c.column)
+		field := parts.field
+		inSequences := text.has_prefix(name, SEQUENCE_PREFIX) && parts.side == ""
+		// The Sequences table's `chain` is the declared one. In the other tables it is the
+		// chain the sequence shows.
+		if inSequences && field == "chain" {
+			field = "fileChain"
+		}
+		if DROPPED[field] == true || (CHAIN_LABEL[field] == true && !chainsDeclared) {
+			continue
+		}
+		// The frame of a protein is always 0, and the plate of a table without one is the
+		// table's own name.
+		if (field == "frame" && aminoAcid) ||
+			(field == "plate" && named && (inSequences || text.has_prefix(name, PAIR_PREFIX))) {
+			continue
+		}
+
+		annotations := {}
+		for k, v in c.spec.annotations {
+			annotations[k] = v
+		}
+		if !is_undefined(LABELS[field]) {
+			annotations["pl7.app/label"] = parts.side + LABELS[field]
+		}
+		if text.has_prefix(name, PAIR_PREFIX) && field == "well" && named {
+			annotations["pl7.app/label"] = "Sequence ID"
+		}
+		// Only in a property's column of its values, so a property of that name keeps it.
+		if named && text.has_prefix(field, "prop_") && text.has_suffix(field, "_values") {
+			annotations["pl7.app/label"] = text.trim_suffix(text.trim_suffix(annotations["pl7.app/label"], " (per Well)"), " (per Sequence)") + " (per Sequence)"
+		}
+		description := annotations["pl7.app/description"]
+		if text.has_prefix(name, QC_PREFIX) && field == "wells" {
+			description = "Wells with a row in the table."
+			if named {
+				description = "Rows of the table with a name and a sequence. Identical rows count once."
+			}
+		} else if aminoAcid && !is_undefined(GENE[field]) {
+			description = GENE[field] + NOT_CHECKED
+			if text.has_prefix(name, CLONE_PREFIX) || text.has_prefix(name, GENE_PREFIX) {
+				description = description + SEVERAL_GENES
+			}
+		} else if text.has_prefix(name, CLONE_PREFIX) && named && field == "wells" {
+			description = "The Sequence IDs of the rows with this clone."
+		} else if text.has_prefix(name, CLONE_PREFIX) && named && field == "wellCount" {
+			description = "How many rows have this clone."
+		} else if !is_undefined(description) {
+			if !is_undefined(HELP[field]) {
+				description = HELP[field]
+			}
+			if text.has_prefix(name, CLONE_PREFIX) && field == "pairStatus" {
+				description = CLONE_PAIR_STATUS
+			}
+			if field == "warning" && !chainsDeclared {
+				description = WARNING_DETECTED
+			}
+			if aminoAcid && (field == "detectedChain" || field == "chain") {
+				description = AMINO_ACID_CHAIN
+			}
+			if named {
+				for words in NAMED_WORDS {
+					description = text.replace(description, words[0], words[1], -1)
+				}
+			}
+			description = text.trim_space(text.replace(description, " from the sheet", "", -1))
+		}
+		if !is_undefined(description) {
+			annotations["pl7.app/description"] = description
+		}
+		// The plate map's wells without a row, as annotate.py writes them for a table.
+		for k in ["pl7.app/graph/palette", "pl7.app/discreteValues"] {
+			if !is_undefined(annotations[k]) {
+				annotations[k] = text.replace(annotations[k], "No file", "No row", -1)
+			}
+		}
+
+		column := {}
+		for k, v in c {
+			column[k] = v
+		}
+		spec := {}
+		for k, v in c.spec {
+			spec[k] = v
+		}
+		spec.annotations = annotations
+		column.spec = spec
+		columns = append(columns, column)
+	}
+
+	axes := []
+	for axis in settings.axes {
+		if axis.spec.annotations["pl7.app/label"] == "File" {
+			spec := {}
+			for k, v in axis.spec {
+				spec[k] = v
+			}
+			spec.annotations = { "pl7.app/label": "Table" }
+			renamed := {}
+			for k, v in axis {
+				renamed[k] = v
+			}
+			renamed.spec = spec
+			axis = renamed
+		}
+		axes = append(axes, axis)
+	}
+
+	out := {}
+	for k, v in settings {
+		out[k] = v
+	}
+	out.columns = columns
+	out.axes = axes
+	return out
+}
+
+export {
+	geneFields: geneFields,
+	apply: apply
+}

@@ -4,7 +4,9 @@ import { GraphMaker } from "@milaboratories/graph-maker";
 import type { QcTab } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   defaultQualityThreshold,
+  identityInfo,
   isManyReadsForm,
+  isTableForm,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   PlBlockPage,
@@ -17,16 +19,14 @@ import {
 } from "@platforma-sdk/ui-vue";
 import { computed, ref } from "vue";
 import { useApp } from "./app";
-import { compilePattern } from "./trace_set";
 
 const app = useApp();
 
 // A name-keyed set (a header with a name and no well) has no plate geometry, so
 // the plate map is dropped and the page labels its rows "Name".
-const identityIsName = computed(
-  () => compilePattern(app.model.data.namePattern ?? "").pattern?.identityIsName ?? false,
-);
+const identityIsName = computed(() => identityInfo(app.model.data).isName);
 const idWord = computed(() => (identityIsName.value ? "Sequence" : "Well"));
+const isTable = computed(() => isTableForm(app.model.data.form));
 
 const tableSettings = usePlDataTableSettingsV2({
   model: () => app.model.outputs.plateSummaryTable,
@@ -92,9 +92,13 @@ const stats = computed(() => {
     threshold.value === defaultThreshold.value
       ? `Q${threshold.value} (default)`
       : `Q${threshold.value} (default Q${defaultThreshold.value})`;
-  if (t === undefined) return [{ label: "Quality floor", value: floor }];
+  // A table has no reads and no quality, so nothing about them is shown.
+  const floorRow = isTable.value ? [] : [{ label: "Quality floor", value: floor }];
+  if (t === undefined) return floorRow;
   const rows = [
-    { label: "Plates", value: String(t.plates) },
+    ...(isTable.value && identityIsName.value
+      ? []
+      : [{ label: "Plates", value: String(t.plates) }]),
     { label: "Wells", value: String(t.wells) },
     { label: "Passed", value: `${t.passed} (${percent(t.passedShare)})` },
     // Only the sides the set has sequences for, as in the plate table.
@@ -119,14 +123,16 @@ const stats = computed(() => {
           { label: "Mean read quality", value: String(t.meanReadQuality ?? "") },
           { label: "Median read length", value: String(t.medianReadLength ?? "") },
         ]
-      : [
-          { label: "Usable reads", value: percent(t.usableReadsShare) },
-          { label: "Merged", value: percent(t.mergedShare) },
-        ]),
+      : isTable.value
+        ? []
+        : [
+            { label: "Usable reads", value: percent(t.usableReadsShare) },
+            { label: "Merged", value: percent(t.mergedShare) },
+          ]),
     { label: "Main problem", value: t.mainProblem || "None" },
     { label: "Unique antibodies", value: String(t.uniqueAntibodies) },
     { label: "Clonal redundancy", value: percent(t.redundantShare) },
-    { label: "Quality floor", value: floor },
+    ...floorRow,
   ];
   // A name set groups by file, not plate, and counts sequences, not wells.
   if (identityIsName.value) {
@@ -186,8 +192,12 @@ const sheetLists = computed(() =>
       v-if="tab === 'metrics'"
       v-model="app.model.data.plateTableState"
       :settings="tableSettings"
-      not-ready-text="Run the block to see how each plate came out."
-      no-rows-text="No plates."
+      :not-ready-text="
+        isTable && identityIsName
+          ? 'Run the block to see how the sequences came out.'
+          : 'Run the block to see how each plate came out.'
+      "
+      :no-rows-text="isTable && identityIsName ? 'No sequences.' : 'No plates.'"
     />
 
     <GraphMaker
@@ -205,7 +215,8 @@ const sheetLists = computed(() =>
       <template #title>QC Reasons</template>
       <div :class="$style.reasons">
         <p :class="$style.note">
-          Each well takes the first reason any of its chains has, in the order below.
+          Each {{ isTable ? idWord.toLowerCase() : "well" }} takes the first reason any of its
+          chains has, in the order below.
         </p>
         <div :class="$style.groups">
           <section v-for="group in reasonGroups" :key="group.verdict" :class="$style.sheetList">
