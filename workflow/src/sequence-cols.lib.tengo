@@ -87,7 +87,7 @@ settings := func(properties, ...opts) {
 	aminoAcid := len(opts) > 1 ? opts[1] : false
 	// A many-reads set (nanopore) builds each sequence from a consensus of many reads.
 	manyReads := len(opts) > 2 ? opts[2] : false
-	// The gene columns a table fills, as {side: {vGene: true}}.
+	// The gene columns a table fills, as {vGene: true}.
 	genes := len(opts) > 3 && !is_undefined(opts[3]) ? opts[3] : {}
 	columns := [
 		col("plate", "String", "Plate"),
@@ -157,7 +157,7 @@ settings := func(properties, ...opts) {
 		columns = append(columns, col("vAlignment", "String", "Departures from Germline"))
 	} else {
 		for g in [["vGene", "V Gene"], ["jGene", "J Gene"], ["vHit", "V Hit with Allele"], ["jHit", "J Hit with Allele"]] {
-			if genes.heavy[g[0]] == true || genes.light[g[0]] == true {
+			if genes[g[0]] == true {
 				columns = append(columns, col(g[0], "String", g[1]))
 			}
 		}

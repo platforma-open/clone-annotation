@@ -8,7 +8,9 @@ plateCols := import(":plate-cols")
 wellCols := import(":well-cols")
 exportSpecs := import(":export-specs")
 
-GENES := tableTexts.geneFields({ genes: { heavy: { v: "V", j: "J" }, light: { v: "LV" } } })
+MAPPED := tableTexts.geneFields({ genes: { heavy: { v: "V" }, light: { j: "LJ" } } })
+// What annotate.py finds on the sides.
+GENES := { heavy: { vGene: true, vHit: true, jGene: true, jHit: true }, light: { vGene: true, vHit: true } }
 
 PROPERTIES := [{ name: "Signal", type: "Double" }, { name: "Read depth of file", type: "String" }]
 
@@ -26,7 +28,7 @@ everything := func(named, aminoAcid, declared) {
 	scheme := "imgt"
 	genes := aminoAcid ? GENES : undefined
 	all := {
-		sequences: sequenceCols.settings(PROPERTIES, named, aminoAcid, false, genes),
+		sequences: sequenceCols.settings(PROPERTIES, named, aminoAcid, false, aminoAcid ? MAPPED : undefined),
 		pairs: pairCols.settings(undefined, aminoAcid, false, genes),
 		clones: cloneCols.settings(PROPERTIES, undefined, named, aminoAcid, !aminoAcid, [], false, genes),
 		plates: plateCols.settings(undefined, named, false, declared),
@@ -80,8 +82,8 @@ TestNoTextOfATableSpeaksOfFilesReadsOrQuality := func() {
 
 TestAnAminoAcidTableShowsTheGenesItNames := func() {
 	genes := tableTexts.geneFields({ genes: { single: { j: "J" } } })
-	test.isEqual({ heavy: { jGene: true, jHit: true }, light: { jGene: true, jHit: true } }, genes)
-	test.isEqual({ heavy: {}, light: {} }, tableTexts.geneFields({}))
+	test.isEqual({ jGene: true, jHit: true }, genes)
+	test.isEqual({}, tableTexts.geneFields({}))
 
 	all := everything(true, true, true)
 	for table in ["pairs", "clones", "variants"] {
@@ -93,6 +95,10 @@ TestAnAminoAcidTableShowsTheGenesItNames := func() {
 	}
 	test.isFalse(is_undefined(find(all.sequences, "vGene")))
 	test.isFalse(is_undefined(find(all.sequences, "jHit")))
+
+	noV := sequenceCols.settings(PROPERTIES, true, true, false, genes)
+	test.isTrue(is_undefined(find(noV, "vGene")))
+	test.isFalse(is_undefined(find(noV, "jGene")))
 
 	without := exportSpecs.variantSettings("blk", PROPERTIES, "imgt", undefined, true, true, "declared", false, [], false)
 	test.isTrue(is_undefined(find(without, "heavy_vGene")))

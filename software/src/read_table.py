@@ -43,9 +43,9 @@ LONG = re.compile(r"[+-]?(0|[1-9]\d{0,17})")
 DOUBLE = re.compile(r"[+-]?((0|[1-9]\d*)(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 
 AMINO_ACIDS = re.compile(r"[ACDEFGHIKLMNPQRSTVWYX*]+")
-# A, C, G, T and N are amino-acid letters too, so this one is asked first.
-NUCLEOTIDES = re.compile(r"[ACGTUN]+")
-NUCLEOTIDES_AMBIGUOUS = re.compile(r"[ACGTUNRYSWKMBDHV]+")
+# With the letters for ambiguous bases. Most are amino-acid letters too, so this one is asked
+# first. A variable domain of amino acids always has letters outside it.
+NUCLEOTIDES = re.compile(r"[ACGTUNRYSWKMBDHV]+")
 
 # A shorter value is no variable domain: an accession, a clone name, a CDR3.
 MIN_SEQUENCE = 50
@@ -239,7 +239,7 @@ def clean_sequence(text):
 def is_readable(sequence, amino_acid):
     """Whether a sequence is written in the alphabet the table was declared in."""
     if not amino_acid:
-        return NUCLEOTIDES_AMBIGUOUS.fullmatch(sequence) is not None
+        return NUCLEOTIDES.fullmatch(sequence) is not None
     if len(sequence) >= MIN_SEQUENCE and NUCLEOTIDES.fullmatch(sequence):
         return False
     return AMINO_ACIDS.fullmatch(sequence) is not None

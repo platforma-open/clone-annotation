@@ -478,6 +478,15 @@ def test_the_calls_of_a_table_are_the_genes_it_names():
           ("IGHV3-23*01, IGHV3-23D*01", "IGHJ4"))
 
 
+def test_no_gene_of_a_table_is_lost_in_the_calls():
+    work = tempfile.mkdtemp()
+    two = [dict(sequence("m0", "A1", ""), genes={"v": ["IGHV3-23*01", "IGHV3-30"], "j": ["IGHJ4"]}),
+           dict(sequence("m1", "B2", ""), genes={"v": ["IGHV3-23"], "j": ["IGHJ4*02", "IGHJ6"]})]
+    (r,) = run_annotate(work, two, [("m0|0", 0), ("m1|0", 0)], [], ["--amino-acid"])
+    check("names with and without an allele, from both rows", (r["v_call"], r["j_call"]),
+          ("IGHV3-23*01, IGHV3-30", "IGHJ4*02, IGHJ6"))
+
+
 for name, fn in sorted(globals().items()):
     if name.startswith("test_"):
         fn()

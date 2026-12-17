@@ -1,5 +1,5 @@
 // The tables and the export whose columns depend on the chains the set turned
-// out to hold. They wait for annotate.py's list of sides, so a heavy-only plate
+// out to hold. They wait for annotate.py's list of sides and of the genes on each, so a heavy-only plate
 // gets no light chain columns at all, in the block or downstream.
 
 self := import("@platforma-sdk/workflow-tengo:tpl")
@@ -16,6 +16,7 @@ self.defineOutputs("pairsTable", "clonesTable", "plateSummaryTable", "plateMap",
 
 self.awaitState("InputsLocked")
 self.awaitState("sides", "ResourceReady")
+self.awaitState("genes", "ResourceReady")
 self.awaitState("pairing", "ResourceReady")
 self.awaitState("params", "ResourceReady")
 
@@ -31,6 +32,7 @@ importFrame := func(tsv, settings) {
 
 self.body(func(inputs) {
 	sides := inputs.sides.getDataAsJson()
+	genes := inputs.genes.getDataAsJson()
 	pairing := inputs.pairing.getDataAsJson()
 	params := inputs.params
 
@@ -49,7 +51,7 @@ self.body(func(inputs) {
 	toPool := pframes.pFrameBuilder()
 	for id, column in xsv.importFile(
 		inputs.clones, "tsv",
-		fit(exportSpecs.variantSettings(params.blockId, params.properties, params.scheme, sides, params.identityIsName, params.aminoAcid, pairing, params.withParent, params.subRegions, params.manyReads == true, params.genes)),
+		fit(exportSpecs.variantSettings(params.blockId, params.properties, params.scheme, sides, params.identityIsName, params.aminoAcid, pairing, params.withParent, params.subRegions, params.manyReads == true, genes)),
 		{ splitDataAndSpec: true }
 	) {
 		toPool.add("variant." + id, trace.inject(column.spec), column.data)
@@ -72,8 +74,8 @@ self.body(func(inputs) {
 	}
 
 	return {
-		pairsTable: importFrame(inputs.pairs, fit(pairCols.settings(sides, params.aminoAcid, params.manyReads == true, params.genes))),
-		clonesTable: importFrame(inputs.clones, fit(cloneCols.settings(params.properties, sides, params.identityIsName, params.aminoAcid, params.withParent == true, params.subRegions, params.manyReads == true, params.genes))),
+		pairsTable: importFrame(inputs.pairs, fit(pairCols.settings(sides, params.aminoAcid, params.manyReads == true, genes))),
+		clonesTable: importFrame(inputs.clones, fit(cloneCols.settings(params.properties, sides, params.identityIsName, params.aminoAcid, params.withParent == true, params.subRegions, params.manyReads == true, genes))),
 		plateSummaryTable: importFrame(inputs.plates, fit(plateCols.settings(sides, params.identityIsName, params.manyReads == true, params.chainsDeclared == true))),
 		plateMap: importFrame(inputs.wells, fit(wellCols.settings(params.properties, sides, params.manyReads == true))),
 		variants: toPool.build()

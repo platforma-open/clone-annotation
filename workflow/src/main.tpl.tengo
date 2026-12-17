@@ -281,9 +281,11 @@ wf.body(func(args) {
 			arg("--out_wells_tsv").arg("wells.tsv").
 			arg("--out_airr_tsv").arg("airr.tsv").
 			arg("--out_sides").arg("sides.json").
+			arg("--out_genes").arg("genes.json").
 			arg("--out_pairing").arg("pairing.json").
 			saveFileContent("summary.json").
 			saveFileContent("sides.json").
+			saveFileContent("genes.json").
 			saveFileContent("pairing.json").
 			saveFile("sequences.tsv").
 			saveFile("pairs.tsv").
@@ -649,11 +651,9 @@ wf.body(func(args) {
 		if len(propSpecs) > 0 {
 			params.properties = propSpecs
 		}
-		if isTable {
-			params.genes = genes
-		}
 		tablesInputs := {
 			sides: annotatedRun.getFileContent("sides.json"),
+			genes: annotatedRun.getFileContent("genes.json"),
 			pairing: annotatedRun.getFileContent("pairing.json"),
 			pairs: annotatedRun.getFile("pairs.tsv"),
 			clones: annotatedRun.getFile("clones.tsv"),

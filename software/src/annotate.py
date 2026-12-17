@@ -1594,9 +1594,22 @@ def with_genes_of_all(members, side):
     calls = [m[side]["tableGenes"] for m in members if m[side] and "tableGenes" in m[side]]
     if not first or not calls:
         return first
-    return dict(first, **gene_fields({
-        gene: list(dict.fromkeys(n for c in calls for n in c.get(gene, [])))
-        for gene in dict.fromkeys(g for c in calls for g in c)}))
+    merged = {gene: list(dict.fromkeys(n for c in calls for n in c.get(gene, [])))
+              for gene in dict.fromkeys(g for c in calls for g in c)}
+    return dict(first, tableGenes=merged, **gene_fields(merged))
+
+
+def genes_found(annotations):
+    """The gene columns a table fills on each side of a clone, as {side: {vGene: true}}. Read
+    from the sequences and not from the mapping: a light chain in the heavy column brings
+    that column's genes to the light side."""
+    found = {"heavy": {}, "light": {}}
+    for entry in annotations:
+        side = SIDES.get(entry.get("observedChain", ""))
+        for gene, names in entry.get("tableGenes", {}).items():
+            if side and names:
+                found[side].update({gene + "Gene": True, gene + "Hit": True})
+    return found
 
 
 def pair_columns():
@@ -2376,6 +2389,8 @@ def main(argv=None):
                    help="The exported sequences as an AIRR Rearrangement TSV")
     p.add_argument("--out_sides", required=False,
                    help="The clone sides the set has sequences for, as a JSON list")
+    p.add_argument("--out_genes", required=False,
+                   help="The gene columns a table fills on each clone side, as JSON")
     p.add_argument("--out_pairing", required=False,
                    help="The run's pairing mode, as a JSON string: construct for scFv reads, "
                         "else declared")
@@ -2845,6 +2860,8 @@ def main(argv=None):
     sides = sides_found(annotations)
     if args.out_sides:
         pathlib.Path(args.out_sides).write_text(json.dumps(sides))
+    if args.out_genes:
+        pathlib.Path(args.out_genes).write_text(json.dumps(genes_found(annotations), sort_keys=True))
 
     # scFv reads were split into two domains of one molecule, so their chains are a
     # construct pair; anything else the set pairs by the well is declared.

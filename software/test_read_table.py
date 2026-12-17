@@ -164,6 +164,9 @@ def test_columns():
         "withoutHeader": 0})
     check("a column with values and no header is counted",
           reader.describe_columns(load("ID,,,VH\na,x,,%s\n" % VH))["withoutHeader"], 1)
+    ambiguous = reader.describe_columns(load("ID,DNA\n" + "a,%sRYK\n" % NT * 3))
+    check("bases with ambiguous letters are bases",
+          (ambiguous["nucleotide"], ambiguous["aminoAcid"]), (["DNA"], []))
     check("NA is no value of a sequence column",
           reader.describe_columns(load("ID,VL\n" + "a,%s\n" % VL * 2 + "b,NA\n" * 3))["aminoAcid"],
           ["VL"])
@@ -264,6 +267,7 @@ def test_alphabets():
     check("protein", read(VH, True), (None, VH))
     check("spaces, gaps, case and stops", read(" mkw-v.t_ ", True), (None, "MKWVT*"))
     check("bases in an amino-acid table", read(NT, True), ("unreadable", None))
+    check("ambiguous bases in an amino-acid table", read(NT + "RYK", True), ("unreadable", None))
     check("protein in a nucleotide table", read(VH, False), ("unreadable", None))
     check("ambiguous bases", read(NT + "RYN", False), (None, NT + "RYN"))
     check("NA is no sequence", read("NA", True), ("noSequence", None))

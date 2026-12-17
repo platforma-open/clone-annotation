@@ -74,20 +74,18 @@ fieldOf := func(column) {
 	return { side: "", field: column }
 }
 
-// The gene columns the mapping fills, as {side: {vGene: true}}. The gene of a column whose
-// chain is read from the sequence can be on either side.
+// The gene columns of the Sequences table, as {vGene: true}: one row per sequence, so the
+// side does not matter. Which side of a clone they fill is known only after the run.
 geneFields := func(mapping) {
-	out := { heavy: {}, light: {} }
+	out := {}
 	if is_undefined(mapping.genes) {
 		return out
 	}
 	for slot, genes in mapping.genes {
-		for side in slot == "single" ? ["heavy", "light"] : [slot] {
-			for gene in ["v", "j"] {
-				if !is_undefined(genes[gene]) {
-					out[side][gene + "Gene"] = true
-					out[side][gene + "Hit"] = true
-				}
+		for gene in ["v", "j"] {
+			if !is_undefined(genes[gene]) {
+				out[gene + "Gene"] = true
+				out[gene + "Hit"] = true
 			}
 		}
 	}

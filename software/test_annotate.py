@@ -1384,6 +1384,20 @@ def test_rows_of_a_clone_can_have_different_gene_columns():
               ("IGHV3-66", "IGHJ4*02"))
 
 
+def test_the_gene_columns_follow_the_chain_that_was_found():
+    from annotate import genes_found, set_table_genes
+    both = {"vGene": True, "vHit": True}
+    rows = [sequence_aa("m0", "A1", "IGH", "H", "QVQLVESGGG"),
+            sequence_aa("m1", "A1", "IGL", "KL", "DIQMTQSPSS")]
+    set_table_genes(rows[0], {"v": ["IGHV3-66"], "j": []})
+    check("only the side with a gene", genes_found(rows), {"heavy": both, "light": {}})
+    swapped = sequence_aa("m2", "B2", "IGH", "KL", "DIQMTQSPSS")
+    set_table_genes(swapped, {"v": ["IGKV1-39"]})
+    check("a light chain in the heavy column", genes_found(rows + [swapped]),
+          {"heavy": both, "light": both})
+    check("no table", genes_found(rows[1:]), {"heavy": {}, "light": {}})
+
+
 def test_the_allele_column_holds_names_with_an_allele():
     from annotate import gene_fields
     check("hit", gene_fields({"v": ["IGHV3-23*01", "IGHV3-30"]}),
