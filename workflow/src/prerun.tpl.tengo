@@ -8,6 +8,7 @@ exec := import("@platforma-sdk/workflow-tengo:exec")
 assets := import("@platforma-sdk/workflow-tengo:assets")
 fmt := import("fmt")
 refRegions := import(":ref-regions")
+tableCheck := import(":table-check")
 
 wf.body(func(args) {
 	outputs := {}
@@ -73,6 +74,20 @@ wf.body(func(args) {
 		outputs.recordCheckImports = checkImports
 		checked := check.saveFileContent("record_check.json").resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).run()
 		outputs.recordCheck = checked.getFileContent("record_check.json")
+	}
+
+	// A table's columns, for the dialog to offer, and once they are mapped, what each row
+	// becomes. Every row is read, so the table uploads before Run.
+	if !is_undefined(args.table) {
+		imp := file.importFile(args.table.file)
+		tableImports := {}
+		tableImports[args.table.file] = imp.handle
+		outputs.tableImports = tableImports
+		outputs.tableColumns = tableCheck.columns(imp.file).getFileContent("columns.json")
+		if !is_undefined(args.table.check) {
+			outputs.tableCheck = tableCheck.check(imp.file, args.table.check).getFileContent("check_result.json")
+			outputs.tableRows = file.exportFile(tableCheck.rows(imp.file, args.table.rows).getFile("rows.json"))
+		}
 	}
 
 	// The references' region borders, as ANARCI finds them, for the region tables to

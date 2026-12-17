@@ -18,21 +18,28 @@ readerFastaNt := import(":reader-fasta-nt")
 readerFastaAa := import(":reader-fasta-aa")
 readerFastqNt := import(":reader-fastq-nt")
 readerFastqOnt := import(":reader-fastq-ont")
+readerTable := import(":reader-table")
+tableTexts := import(":table-texts")
 consensus := import(":consensus")
 mixcr := import(":mixcr")
 refRegions := import(":ref-regions")
+
+f := exec.formula
 
 // One reader per input form. Each writes the same reads-stage contract, so the
 // whole annotate -> pair -> collapse -> emit tail is shared. Modelled on
 // samples-and-data's dsProcessors dispatch. The amino-acid reader writes no
 // nucleotide, so its tail skips MiXCR. The FASTQ reader trims by the quality floor.
-// The nanopore reader builds consensus sequences from each pool of reads.
+// The nanopore reader builds consensus sequences from each pool of reads. The table
+// reader has no plan: the rows, and the properties in them, are known only to its job.
 readers := {
 	"trace": readerTrace,
 	"fastaNt": readerFastaNt,
 	"fastaAa": readerFastaAa,
 	"fastqNt": readerFastqNt,
-	"fastqOnt": readerFastqOnt
+	"fastqOnt": readerFastqOnt,
+	"tableNt": readerTable,
+	"tableAa": readerTable
 }
 
 traceFilesTpl := assets.importTemplate(":trace-files")
@@ -115,6 +122,15 @@ wf.body(func(args) {
 	grouped := clones.group(traces, identity)
 	joined := clones.attach(grouped, args.properties)
 
+	// Not among the trace blobs: those are only for drawing raw traces.
+	isTable := !is_undefined(args.table)
+	tableFile := undefined
+	if isTable {
+		imp := file.importFile(args.table.file)
+		fileImports[args.table.file] = imp.handle
+		tableFile = imp.file
+	}
+
 	exports := {}
 	blockId := wf.blockId().getDataAsJson()
 	outputs := {
@@ -126,7 +142,7 @@ wf.body(func(args) {
 		valuesWithoutWell: joined.valuesWithoutClone
 	}
 
-	if len(traces) > 0 {
+	if len(traces) > 0 || isTable {
 		form := args.form
 		if is_undefined(form) {
 			form = "trace"
@@ -147,7 +163,7 @@ wf.body(func(args) {
 		plan := undefined
 		if isManyReads {
 			plan = clones.pools(withIds, identity)
-		} else {
+		} else if !isTable {
 			plan = clones.sequences(withIds, identity)
 		}
 
@@ -161,7 +177,7 @@ wf.body(func(args) {
 		// An amino-acid set has no nucleotide, so the whole MiXCR half is skipped:
 		// no germline, no trim, no alignment. ANARCI numbers the protein directly
 		// and annotate.py collapses on amino acid.
-		isAminoAcid := form == "fastaAa"
+		isAminoAcid := form == "fastaAa" || form == "tableAa"
 
 		// The nanopore reader aligns reads with MiXCR, so it needs the species too.
 		species := args.species
@@ -169,16 +185,29 @@ wf.body(func(args) {
 			species = defaultSpecies
 		}
 
-		contract := reader.read({
-			blobs: blobs,
-			manifest: manifest,
-			plan: plan,
-			threshold: threshold,
-			combined: args.fileShape == "combined",
-			form: form,
-			species: species
-		})
-		outputs.traceReport = contract.reportContent
+		contract := undefined
+		if isTable {
+			contract = reader.read({
+				table: tableFile,
+				mapping: args.table.mapping,
+				aminoAcid: isAminoAcid,
+				label: args.table.name,
+				sheet: is_undefined(args.properties) ? [] : args.properties
+			})
+			outputs.wellsWithoutProperties = contract.clonesWithoutContent
+			outputs.valuesWithoutWell = contract.valuesWithoutContent
+		} else {
+			contract = reader.read({
+				blobs: blobs,
+				manifest: manifest,
+				plan: plan,
+				threshold: threshold,
+				combined: args.fileShape == "combined",
+				form: form,
+				species: species
+			})
+			outputs.traceReport = contract.reportContent
+		}
 
 		readsBuilder := pframes.pFrameBuilder()
 		for id, column in xsv.importFile(
@@ -205,7 +234,7 @@ wf.body(func(args) {
 		// number nothing, and the step would then fail on a missing output.
 		anarci := exec.builder().
 			software(anarciSw).
-			addFile(tracy.framesName, contract.frames).
+			addFile(tracy.framesName, contract.frames, { tag: "frames" }).
 			arg("-i").arg(tracy.framesName).
 			arg("--scheme").arg(scheme).
 			arg("--ncpu").argExpr("{system.cpu}").
@@ -215,7 +244,12 @@ wf.body(func(args) {
 			saveFile("anarci_H.csv").
 			saveFile("anarci_KL.csv").
 			printErrStreamToStdout().
-			resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
+			// It keeps every domain it numbered until the end. A protein file has a third of the
+			// letters of a nucleotide one for the same domain.
+			resources({ queue: "medium", onCPU: {
+				cpu: 2,
+				ram: f.size("frames").times(isAminoAcid ? 800 : 250).between(f.gib(1), f.gib(16)).staticFallback(f.gib(2))
+			} }).
 			run()
 
 		// Whether pairing applies at all is the scientist's declaration: a
@@ -229,15 +263,13 @@ wf.body(func(args) {
 		// so it carries no germline and annotate collapses on amino acid instead.
 		annotated := exec.builder().
 			software(annotateSw).
-			addFile(tracy.reportName, contract.report).
+			addFile(tracy.reportName, contract.report, { tag: "report" }).
 			addFile("anarci_H.csv", anarci.getFile("anarci_H.csv")).
 			addFile("anarci_KL.csv", anarci.getFile("anarci_KL.csv")).
 			arg("--report").arg(tracy.reportName).
 			arg("--scheme").arg(scheme).
 			arg("--csv_h").arg("anarci_H.csv").
 			arg("--csv_kl").arg("anarci_KL.csv").
-			writeFile("properties.json", allProps).
-			arg("--properties").arg("properties.json").
 			arg("--out").arg("annotation.json").
 			arg("--out_summary").arg("summary.json").
 			arg("--out_sequences_tsv").arg("sequences.tsv").
@@ -262,7 +294,23 @@ wf.body(func(args) {
 			saveFile("wells.tsv").
 			saveFile("airr.tsv").
 			printErrStreamToStdout().
-			resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } })
+			resources({ queue: "medium", onCPU: {
+				cpu: 2,
+				ram: f.size("report").times(90).between(f.gib(1), f.gib(16)).staticFallback(f.gib(2))
+			} })
+
+		annotated.writeFile("properties.json", allProps).arg("--properties").arg("properties.json")
+		// The table's own property columns follow the sheet's, in the files as in the specs.
+		propSpecs := allProps
+		if isTable {
+			annotated.addFile("table_properties.json", contract.properties).arg("table_properties.json").arg("--table")
+			if !is_undefined(args.declaredFields) && args.declaredFields.plate == true {
+				annotated.arg("--plate-in-key")
+			}
+			for p in args.table.mapping.properties {
+				propSpecs = append(propSpecs, { name: p.column, type: p.type })
+			}
+		}
 
 		if isAminoAcid {
 			annotated.arg("--amino-acid")
@@ -571,9 +619,15 @@ wf.body(func(args) {
 
 		// The same rows as p-columns, so the page can use the platform's table
 		// with its filtering, sorting and column chooser.
+		// Only an amino-acid table names its genes. The mapping of a nucleotide one has none.
+		genes := isTable ? tableTexts.geneFields(args.table.mapping) : undefined
+		sequenceSettings := sequenceCols.settings(propSpecs, args.identityIsName, isAminoAcid, isManyReads, genes)
+		if isTable {
+			sequenceSettings = tableTexts.apply(sequenceSettings, args.identityIsName == true, isAminoAcid, chainsDeclared)
+		}
 		imported := xsv.importFile(
 			annotatedRun.getFile("sequences.tsv"), "tsv",
-			sequenceCols.settings(allProps, args.identityIsName, isAminoAcid, isManyReads),
+			sequenceSettings,
 			{ splitDataAndSpec: true }
 		)
 
@@ -591,9 +645,12 @@ wf.body(func(args) {
 		if is_undefined(label) || label == "" {
 			label = "Clone Annotation"
 		}
-		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid, manyReads: isManyReads, chainsDeclared: chainsDeclared, withParent: withParent, subRegions: withParent && !is_undefined(args.subRegions) ? args.subRegions : [] }
-		if len(allProps) > 0 {
-			params.properties = allProps
+		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid, manyReads: isManyReads, isTable: isTable, chainsDeclared: chainsDeclared, withParent: withParent, subRegions: withParent && !is_undefined(args.subRegions) ? args.subRegions : [] }
+		if len(propSpecs) > 0 {
+			params.properties = propSpecs
+		}
+		if isTable {
+			params.genes = genes
 		}
 		tablesInputs := {
 			sides: annotatedRun.getFileContent("sides.json"),

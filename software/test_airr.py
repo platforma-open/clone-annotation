@@ -316,6 +316,17 @@ def test_a_many_reads_set_exports_its_call_and_its_side_panel_file():
     check("no bases in the panel file", "nt" in listed[0], False)
 
 
+def test_properties_of_two_files_follow_each_other():
+    work, other = tempfile.mkdtemp(), tempfile.mkdtemp()
+    row = run_annotate(
+        work, [sequence("m0", "A1", READ)], [("m0|0", 1)], [mixcr_row("m0")],
+        ["--properties", write_properties(work, "ELISA", {"A1": "1.5"}),
+         write_properties(other, "KD", {"A1": "7"})],
+    )[0]
+    check("both files", [(c, float(row[c])) for c in row if c in ("ELISA", "KD")],
+          [("ELISA", 1.5), ("KD", 7.0)])
+
+
 def test_the_export_writes_the_clones_table_rows():
     work = tempfile.mkdtemp()
     rows = run_annotate(
@@ -455,6 +466,16 @@ def test_an_amino_acid_set_has_no_nucleotide_columns():
     check("the protein instead", r["sequence_aa"], PROTEIN)
     check("the junction in amino acids", r["junction_aa"],
           "".join(residue(n) for n in range(104, 119)))
+    check("no genes", (r["v_call"], r["j_call"]), ("", ""))
+
+
+def test_the_calls_of_a_table_are_the_genes_it_names():
+    work = tempfile.mkdtemp()
+    genes = {"v": ["IGHV3-23*01", "IGHV3-23D*01"], "j": ["IGHJ4"]}
+    (r,) = run_annotate(
+        work, [dict(sequence("m0", "A1", ""), genes=genes)], [("m0|0", 0)], [], ["--amino-acid"])
+    check("with the allele where there is one", (r["v_call"], r["j_call"]),
+          ("IGHV3-23*01, IGHV3-23D*01", "IGHJ4"))
 
 
 for name, fn in sorted(globals().items()):

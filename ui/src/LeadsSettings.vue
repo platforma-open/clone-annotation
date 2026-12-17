@@ -7,6 +7,7 @@ import type {
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   cleanLeadSequence,
+  isAminoAcidForm,
   LEAD_FORM_OPTIONS,
   leadIssue,
   leadParts,
@@ -34,7 +35,7 @@ const app = useApp();
 // Projects saved before leads existed migrate to an empty list; the fallback only
 // covers the moment before the migrated data arrives.
 const leads = computed<Lead[]>(() => app.model.data.leads ?? []);
-const aminoAcid = computed(() => app.model.data.form === "fastaAa");
+const aminoAcid = computed(() => isAminoAcidForm(app.model.data.form));
 
 // Open when there is something to show, so a set with references does not hide it, and a
 // set without one does not take up the panel. Read on every render, not once: a saved
@@ -132,7 +133,7 @@ function sequenceLabel(label: string, required: boolean) {
         Auto-detect regions (ANARCI)
         <PlTooltip class="info" position="top">
           <template #tooltip>
-            Finds the FR and CDR regions of each reference for you, the way the reads are numbered.
+            Finds the FR and CDR regions of each reference for you, the way the clones are numbered.
             If a reference cannot be numbered to FR4, as with a long insert in a CDR, the run stops
             with a message: turn this off and set the regions by hand. The tables start from what
             ANARCI found.
@@ -166,8 +167,8 @@ function sequenceLabel(label: string, required: boolean) {
             :rows="4"
           >
             <template #tooltip>
-              Paste the nucleotide sequence of the variable domain only. A read must cover the whole
-              sequence for the clone to be compared against it.
+              Paste the nucleotide sequence of the variable domain only. A clone must cover the
+              whole sequence to be compared against it.
             </template>
           </PlTextArea>
           <PlAlert v-if="autoDetect && detected(lead, part.label)?.error" type="warn" :icon="true">

@@ -10,6 +10,7 @@ cloneCols := import(":clone-cols")
 plateCols := import(":plate-cols")
 wellCols := import(":well-cols")
 exportSpecs := import(":export-specs")
+tableTexts := import(":table-texts")
 
 self.defineOutputs("pairsTable", "clonesTable", "plateSummaryTable", "plateMap", "variants")
 
@@ -33,6 +34,14 @@ self.body(func(inputs) {
 	pairing := inputs.pairing.getDataAsJson()
 	params := inputs.params
 
+	// The settings as the set needs them: a table of sequences drops and rewords columns.
+	fit := func(settings) {
+		if params.isTable != true {
+			return settings
+		}
+		return tableTexts.apply(settings, params.identityIsName == true, params.aminoAcid == true, params.chainsDeclared == true)
+	}
+
 	trace := exportSpecs.datasetTrace(params.blockId, params.label)
 
 	// What leaves the block. One frame, the record key on axis 0, and the plate
@@ -40,14 +49,14 @@ self.body(func(inputs) {
 	toPool := pframes.pFrameBuilder()
 	for id, column in xsv.importFile(
 		inputs.clones, "tsv",
-		exportSpecs.variantSettings(params.blockId, params.properties, params.scheme, sides, params.identityIsName, params.aminoAcid, pairing, params.withParent, params.subRegions, params.manyReads == true),
+		fit(exportSpecs.variantSettings(params.blockId, params.properties, params.scheme, sides, params.identityIsName, params.aminoAcid, pairing, params.withParent, params.subRegions, params.manyReads == true, params.genes)),
 		{ splitDataAndSpec: true }
 	) {
 		toPool.add("variant." + id, trace.inject(column.spec), column.data)
 	}
 	for id, column in xsv.importFile(
 		inputs.abundance, "tsv",
-		exportSpecs.abundanceSettings(params.blockId, params.identityIsName, params.aminoAcid, pairing),
+		fit(exportSpecs.abundanceSettings(params.blockId, params.identityIsName, params.aminoAcid, pairing)),
 		{ splitDataAndSpec: true }
 	) {
 		toPool.add("abundance." + id, trace.inject(column.spec), column.data)
@@ -63,10 +72,10 @@ self.body(func(inputs) {
 	}
 
 	return {
-		pairsTable: importFrame(inputs.pairs, pairCols.settings(sides, params.aminoAcid, params.manyReads == true)),
-		clonesTable: importFrame(inputs.clones, cloneCols.settings(params.properties, sides, params.identityIsName, params.aminoAcid, params.withParent == true, params.subRegions, params.manyReads == true)),
-		plateSummaryTable: importFrame(inputs.plates, plateCols.settings(sides, params.identityIsName, params.manyReads == true, params.chainsDeclared == true)),
-		plateMap: importFrame(inputs.wells, wellCols.settings(params.properties, sides, params.manyReads == true)),
+		pairsTable: importFrame(inputs.pairs, fit(pairCols.settings(sides, params.aminoAcid, params.manyReads == true, params.genes))),
+		clonesTable: importFrame(inputs.clones, fit(cloneCols.settings(params.properties, sides, params.identityIsName, params.aminoAcid, params.withParent == true, params.subRegions, params.manyReads == true, params.genes))),
+		plateSummaryTable: importFrame(inputs.plates, fit(plateCols.settings(sides, params.identityIsName, params.manyReads == true, params.chainsDeclared == true))),
+		plateMap: importFrame(inputs.wells, fit(wellCols.settings(params.properties, sides, params.manyReads == true))),
 		variants: toPool.build()
 	}
 })

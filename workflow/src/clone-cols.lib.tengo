@@ -98,8 +98,8 @@ settings := func(properties, sides, ...opts) {
 	}
 	// A name-keyed set lists the record headers (sequence ids), not wells (option B).
 	nameId := len(opts) > 0 ? opts[0] : false
-	// An amino-acid set has no nucleotide and no MiXCR germline, so the gene,
-	// isotype and nt columns are left out.
+	// An amino-acid set has no nucleotide and no MiXCR germline, so the isotype and nt
+	// columns are left out, and the gene columns too unless a table names the genes.
 	aminoAcid := len(opts) > 1 ? opts[1] : false
 	withParent := len(opts) > 2 && opts[2] == true
 	// Sub-regions the references name (a graft), as [{side, name}].
@@ -107,6 +107,8 @@ settings := func(properties, sides, ...opts) {
 	// A many-reads (nanopore) side is a consensus: its labels and help are the
 	// Sequences table's, and the Sanger-only fields are left out.
 	manyReads := len(opts) > 4 && opts[4] == true
+	// The gene columns a table fills, as {side: {vGene: true}}.
+	genes := len(opts) > 5 && !is_undefined(opts[5]) ? opts[5] : {}
 	wellsLabel := nameId ? "Sequence IDs" : "Wells"
 	wellCountLabel := nameId ? "Number of Sequences" : "Number of Wells"
 	perWell := nameId ? " (per Sequence)" : " (per Well)"
@@ -126,7 +128,7 @@ settings := func(properties, sides, ...opts) {
 	for side in sides {
 		title := side == "heavy" ? "Heavy" : "Light"
 		for f in PER_SIDE {
-			if aminoAcid && isGene[f] == true {
+			if aminoAcid && isGene[f] == true && genes[side][f] != true {
 				continue
 			}
 			if manyReads && sequenceCols.SANGER_ONLY[f] {

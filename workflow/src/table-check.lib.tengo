@@ -1,0 +1,38 @@
+// Reads a table before Run: what its columns hold, which rows a mapping turns into clones,
+// and the rows to list. A job each, so picking another column does not read the columns
+// again, and picking a property does not check the rows again. None fails on a table it
+// cannot read: the result carries an `error` for the dialog.
+
+tableJob := import(":table-job")
+
+// `columns.json`: the headers, their types, and which ones hold sequences.
+columns := func(table) {
+	return tableJob.reader(table).
+		arg("--columns").arg(tableJob.tableName).
+		saveFileContent("columns.json").
+		run()
+}
+
+// `check_result.json`: the rows counted by what they become.
+check := func(table, request) {
+	return tableJob.reader(table).
+		writeFile("request.json", request).
+		arg("--check").arg(tableJob.tableName).arg("request.json").
+		saveFileContent("check_result.json").
+		run()
+}
+
+// `rows.json`: one entry per row. A file, because an inline value is capped at 3 MiB.
+rows := func(table, request) {
+	return tableJob.reader(table).
+		writeFile("request.json", request).
+		arg("--preview").arg(tableJob.tableName).arg("request.json").
+		saveFile("rows.json").
+		run()
+}
+
+export {
+	columns: columns,
+	check: check,
+	rows: rows
+}

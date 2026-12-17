@@ -1,20 +1,37 @@
 import type {
+  BlockData,
   FastaHeader,
   ImportFileHandle,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   platforma,
   recordCheckKeyFor,
+  tableCheckRequest,
+  tableVerdict,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import { defineAppV3 } from "@platforma-sdk/ui-vue";
-import { computed, ref, watch, watchEffect } from "vue";
+import { computed, ref, shallowRef, watch, watchEffect } from "vue";
 import MainPage from "./MainPage.vue";
 import QcPage from "./QcPage.vue";
 import ReadQualityPage from "./ReadQualityPage.vue";
 import ResultsPage from "./ResultsPage.vue";
 
+type BeforeImport = Pick<
+  BlockData,
+  "form" | "fileShape" | "traceFiles" | "fastaHeaders" | "tableMapping" | "tableChecked"
+> & {
+  /** The table whose columns the mapping was started from. */
+  startedFor?: ImportFileHandle;
+};
+
 export const sdkPlugin = defineAppV3(platforma, (app) => {
   const showImportDialog = ref(false);
+  // What the block held before the importer opened, for Cancel. Kept here because the
+  // importer is rebuilt when its page is left and opened again.
+  const beforeImport = shallowRef<BeforeImport>();
+  watch(showImportDialog, (open) => {
+    if (!open) beforeImport.value = undefined;
+  });
   const showPropertiesDialog = ref(false);
   const showSettings = ref(false);
 
@@ -74,6 +91,18 @@ export const sdkPlugin = defineAppV3(platforma, (app) => {
     if (app.model.data.recordChecked !== key) app.model.data.recordChecked = key;
   });
 
+  // The same for a table's row check, which the dialog asks for as columns are mapped.
+  // Prerun does not read the verdict, so this never asks for another check.
+  watchEffect(() => {
+    const { form, traceFiles, tableMapping, tableChecked } = app.model.data;
+    const check = app.model.outputs.tableCheck;
+    if (check === undefined || form === undefined || traceFiles[0] === undefined) return;
+    if (tableCheckRequest(traceFiles[0], form, tableMapping)?.key !== check.key) return;
+    const verdict = tableVerdict(check);
+    if (tableChecked?.key !== check.key || tableChecked.verdict !== verdict)
+      app.model.data.tableChecked = { key: check.key, verdict };
+  });
+
   const progresses = computed(() => app.model.outputs.traceImports ?? {});
 
   return {
@@ -86,6 +115,7 @@ export const sdkPlugin = defineAppV3(platforma, (app) => {
       "/read-quality": () => ReadQualityPage,
     },
     showImportDialog,
+    beforeImport,
     showPropertiesDialog,
     showSettings,
     progresses,

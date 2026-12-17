@@ -1,0 +1,44 @@
+tracy := import(":tracy")
+tableJob := import(":table-job")
+
+// Reads a table, one clone per row, into the reads-stage contract. A table carries no
+// quality, so `peaks` and `reads` are empty, as for FASTA. The rows are known only to
+// the job: what depends on them comes back as files.
+//
+// `input` carries { table, mapping, aminoAcid, label, sheet }: the file, what its columns
+// mean, the file's name, and the columns of the separate properties sheet.
+read := func(input) {
+	run := tableJob.reader(input.table).
+		writeFile("request.json", {
+			mapping: input.mapping,
+			aminoAcid: input.aminoAcid,
+			label: input.label,
+			sheet: input.sheet
+		}).
+		arg("--read").arg(tableJob.tableName).arg("request.json").
+		saveFile(tracy.reportName).
+		saveFile(tracy.peaksName).
+		saveFile(tracy.readsName).
+		saveFile(tracy.framesName).
+		saveFile(tracy.nucleotideName).
+		saveFile("table_properties.json").
+		saveFileContent("clones_without.json").
+		saveFileContent("values_without.json").
+		run()
+
+	return {
+		nucleotide: run.getFile(tracy.nucleotideName),
+		frames: run.getFile(tracy.framesName),
+		peaks: run.getFile(tracy.peaksName),
+		reads: run.getFile(tracy.readsName),
+		// No `reportContent`: it holds every row, and an inline value is capped at 3 MiB.
+		report: run.getFile(tracy.reportName),
+		properties: run.getFile("table_properties.json"),
+		clonesWithoutContent: run.getFileContent("clones_without.json"),
+		valuesWithoutContent: run.getFileContent("values_without.json")
+	}
+}
+
+export {
+	read: read
+}

@@ -22,13 +22,48 @@ export type ExportWells = "passed" | "passedAndWarning" | "all";
 /**
  * The input form a set is read as. Declared by the scientist, never sniffed from the files.
  */
-export type InputForm = "trace" | "fastaNt" | "fastaAa" | "fastqNt" | "fastqOnt";
+export type InputForm =
+  | "trace"
+  | "fastaNt"
+  | "fastaAa"
+  | "fastqNt"
+  | "fastqOnt"
+  | "tableNt"
+  | "tableAa";
 
 /**
- * One record per file, many records in one file matched on their headers, or many
- * reads of one clone per file (the long-read forms).
+ * One record per file, many records in one file matched on their headers, many
+ * reads of one clone per file (the long-read forms), or one clone per table row.
  */
-export type FileShape = "perFile" | "combined" | "manyReads";
+export type FileShape = "perFile" | "combined" | "manyReads" | "table";
+
+/** Which chains a table row holds. `detect`: one column, its chain read from the sequence. */
+export type TableChains = "heavyLight" | "heavy" | "light" | "detect";
+
+/** A sequence column's role. `single` is the one column of `detect`. */
+export type TableSlot = "heavy" | "light" | "single";
+
+/** The columns that name a row: a Sequence ID, or a well with an optional plate. */
+export type TableIdentity =
+  | { kind: "name"; column?: string }
+  | { kind: "well"; wellColumn?: string; plateColumn?: string };
+
+/** Columns holding genes the file already names. */
+export type TableGenes = { v?: string; j?: string };
+
+/**
+ * What a table's columns mean. Columns are named by their header, so a mapping
+ * outlives the file. It may be incomplete: the model decides when it can run.
+ */
+export type TableMapping = {
+  identity: TableIdentity;
+  chains: TableChains;
+  sequences: Partial<Record<TableSlot, string>>;
+  /** Amino-acid tables only: MiXCR calls the genes of a nucleotide one. */
+  genes?: Partial<Record<TableSlot, TableGenes>>;
+  /** Columns carried along, each under its header. */
+  properties: { column: string; type: PropertyType }[];
+};
 
 /**
  * Species MiXCR can align against out of its bundled reference library. Spelled
@@ -68,6 +103,9 @@ export type BlockParams = {
   /** How a path divides into plate, well and chain, e.g. `{{Plate}}/{{Well}}_{{Chain}}.ab1`. */
   namePattern?: string;
 
+  /** What the columns of a table mean. Used by the table forms only. */
+  tableMapping?: TableMapping;
+
   /** Per-position Phred floor. Below it a sequence is set aside with a reason, not dropped. */
   qualityThreshold?: number;
 
@@ -86,8 +124,19 @@ export type BlockParams = {
 
 const NUMBERING_SCHEMES: NumberingScheme[] = ["imgt", "kabat", "chothia"];
 const EXPORT_WELLS: ExportWells[] = ["passed", "passedAndWarning", "all"];
-const INPUT_FORMS: InputForm[] = ["trace", "fastaNt", "fastaAa", "fastqNt", "fastqOnt"];
-const FILE_SHAPES: FileShape[] = ["perFile", "combined", "manyReads"];
+const INPUT_FORMS: InputForm[] = [
+  "trace",
+  "fastaNt",
+  "fastaAa",
+  "fastqNt",
+  "fastqOnt",
+  "tableNt",
+  "tableAa",
+];
+const FILE_SHAPES: FileShape[] = ["perFile", "combined", "manyReads", "table"];
+const TABLE_CHAINS: TableChains[] = ["heavyLight", "heavy", "light", "detect"];
+const TABLE_SLOTS: TableSlot[] = ["heavy", "light", "single"];
+const PROPERTY_TYPES: PropertyType[] = ["Long", "Double", "String"];
 const SPECIES: Species[] = [
   "alpaca",
   "salmon",
@@ -118,12 +167,91 @@ function asOneOf<T extends string>(value: unknown, allowed: T[], field: string):
   return value as T;
 }
 
+function asObject(value: unknown, field: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error(`${field} must be an object`);
+  return value as Record<string, unknown>;
+}
+
+function required<T>(value: T | undefined, field: string): T {
+  if (value === undefined) throw new Error(`${field} is required`);
+  return value;
+}
+
+function parseTableIdentity(value: unknown): TableIdentity {
+  const field = "tableMapping.identity";
+  const identity = asObject(value, field);
+  if (identity.kind === "name")
+    return { kind: "name", column: asString(identity.column, `${field}.column`) };
+  if (identity.kind === "well")
+    return {
+      kind: "well",
+      wellColumn: asString(identity.wellColumn, `${field}.wellColumn`),
+      plateColumn: asString(identity.plateColumn, `${field}.plateColumn`),
+    };
+  throw new Error(`${field}.kind must be one of: name, well`);
+}
+
+/** One parsed value per slot. A slot the contract does not name is refused: dropping it
+ * would run the table without a column its author mapped. */
+function parseBySlot<T>(
+  value: unknown,
+  field: string,
+  parse: (value: unknown, field: string) => T | undefined,
+): Partial<Record<TableSlot, T>> {
+  const slots: Partial<Record<TableSlot, T>> = {};
+  for (const [key, v] of Object.entries(asObject(value, field))) {
+    const slot = required(asOneOf(key, TABLE_SLOTS, `${field} key`), field);
+    const parsed = parse(v, `${field}.${slot}`);
+    if (parsed !== undefined) slots[slot] = parsed;
+  }
+  return slots;
+}
+
+function parseTableMapping(value: unknown): TableMapping | undefined {
+  if (value === undefined) return undefined;
+  const mapping = asObject(value, "tableMapping");
+  const { genes, properties } = mapping;
+  if (!Array.isArray(properties)) throw new Error("tableMapping.properties must be a list");
+  return {
+    identity: parseTableIdentity(mapping.identity),
+    chains: required(
+      asOneOf(mapping.chains, TABLE_CHAINS, "tableMapping.chains"),
+      "tableMapping.chains",
+    ),
+    sequences: parseBySlot(mapping.sequences, "tableMapping.sequences", asString),
+    genes:
+      genes === undefined
+        ? undefined
+        : parseBySlot(genes, "tableMapping.genes", (v, field) => {
+            const pair = asObject(v, field);
+            return { v: asString(pair.v, `${field}.v`), j: asString(pair.j, `${field}.j`) };
+          }),
+    properties: properties.map((p, i) => {
+      const field = `tableMapping.properties[${i}]`;
+      const { column, type } = asObject(p, field);
+      return {
+        column: required(asString(column, `${field}.column`), `${field}.column`),
+        type: required(asOneOf(type, PROPERTY_TYPES, `${field}.type`), `${field}.type`),
+      };
+    }),
+  };
+}
+
 /** A key the contract does not name is dropped by not being read. */
 function parseInitializationParams(value: unknown): BlockParams {
   assertParamsObject(value);
 
-  const { form, fileShape, namePattern, qualityThreshold, numberingScheme, species, exportWells } =
-    value;
+  const {
+    form,
+    fileShape,
+    namePattern,
+    tableMapping,
+    qualityThreshold,
+    numberingScheme,
+    species,
+    exportWells,
+  } = value;
 
   if (qualityThreshold !== undefined) {
     if (typeof qualityThreshold !== "number" || !Number.isFinite(qualityThreshold))
@@ -135,6 +263,7 @@ function parseInitializationParams(value: unknown): BlockParams {
     form: asOneOf(form, INPUT_FORMS, "form"),
     fileShape: asOneOf(fileShape, FILE_SHAPES, "fileShape"),
     namePattern: asString(namePattern, "namePattern"),
+    tableMapping: parseTableMapping(tableMapping),
     qualityThreshold: qualityThreshold as number | undefined,
     numberingScheme: asOneOf(numberingScheme, NUMBERING_SCHEMES, "numberingScheme"),
     species: asOneOf(species, SPECIES, "species"),

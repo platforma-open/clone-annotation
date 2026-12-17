@@ -253,9 +253,9 @@ def row(record: Dict[str, object]) -> Dict[str, object]:
         "productive": flag(record.get("productive")),
         # A light chain neither tool could call kappa or lambda has no single locus.
         "locus": record.get("locus", "") if record.get("locus") in LOCI else "",
-        "v_call": record.get("vHit", ""),
+        "v_call": record.get("vHit") or record.get("vGene", ""),
         "d_call": "" if no_d else record.get("dHit", ""),
-        "j_call": record.get("jHit", ""),
+        "j_call": record.get("jHit") or record.get("jGene", ""),
         "c_call": record.get("cHit", ""),
         "sequence_alignment": domain,
         "sequence_alignment_aa": aa.get("VDJRegion", ""),

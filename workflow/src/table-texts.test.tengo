@@ -1,0 +1,191 @@
+text := import("text")
+test := import("@platforma-sdk/workflow-tengo:test")
+tableTexts := import(":table-texts")
+sequenceCols := import(":sequence-cols")
+pairCols := import(":pair-cols")
+cloneCols := import(":clone-cols")
+plateCols := import(":plate-cols")
+wellCols := import(":well-cols")
+exportSpecs := import(":export-specs")
+
+GENES := tableTexts.geneFields({ genes: { heavy: { v: "V", j: "J" }, light: { v: "LV" } } })
+
+PROPERTIES := [{ name: "Signal", type: "Double" }, { name: "Read depth of file", type: "String" }]
+
+find := func(settings, column) {
+	for c in settings.columns {
+		if c.column == column {
+			return c.spec.annotations
+		}
+	}
+	return undefined
+}
+
+// Every settings the block builds, for one kind of table.
+everything := func(named, aminoAcid, declared) {
+	scheme := "imgt"
+	genes := aminoAcid ? GENES : undefined
+	all := {
+		sequences: sequenceCols.settings(PROPERTIES, named, aminoAcid, false, genes),
+		pairs: pairCols.settings(undefined, aminoAcid, false, genes),
+		clones: cloneCols.settings(PROPERTIES, undefined, named, aminoAcid, !aminoAcid, [], false, genes),
+		plates: plateCols.settings(undefined, named, false, declared),
+		variants: exportSpecs.variantSettings("blk", PROPERTIES, scheme, undefined, named, aminoAcid, "declared", !aminoAcid, [], false, genes),
+		abundance: exportSpecs.abundanceSettings("blk", named, aminoAcid, "declared")
+	}
+	if !named {
+		all.wells = wellCols.settings(PROPERTIES, undefined, false)
+	}
+	out := {}
+	for k, settings in all {
+		out[k] = tableTexts.apply(settings, named, aminoAcid, declared)
+	}
+	return out
+}
+
+TestNoTextOfATableSpeaksOfFilesReadsOrQuality := func() {
+	for named in [true, false] {
+		for aminoAcid in [true, false] {
+			for name, settings in everything(named, aminoAcid, true) {
+				items := []
+				for c in settings.columns {
+					if !text.has_prefix(c.column, "prop_") {
+						items = append(items, c)
+					}
+				}
+				for axis in settings.axes {
+					items = append(items, axis)
+				}
+				for item in items {
+					for key in ["pl7.app/label", "pl7.app/description", "pl7.app/discreteValues"] {
+						shown := item.spec.annotations[key]
+						if is_undefined(shown) {
+							continue
+						}
+						words := text.fields(text.to_lower(text.re_replace("[^A-Za-z]+", shown, " ")))
+						for word in words {
+							for banned in ["file", "files", "read", "reads", "quality", "trimming", "sheet"] {
+								test.isFalse(word == banned, name + "." + item.column + ": " + shown)
+							}
+							if named {
+								test.isFalse(word == "well" || word == "wells" || word == "plate", name + "." + item.column + ": " + shown)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+TestAnAminoAcidTableShowsTheGenesItNames := func() {
+	genes := tableTexts.geneFields({ genes: { single: { j: "J" } } })
+	test.isEqual({ heavy: { jGene: true, jHit: true }, light: { jGene: true, jHit: true } }, genes)
+	test.isEqual({ heavy: {}, light: {} }, tableTexts.geneFields({}))
+
+	all := everything(true, true, true)
+	for table in ["pairs", "clones", "variants"] {
+		test.isFalse(is_undefined(find(all[table], "heavy_vGene")))
+		test.isFalse(is_undefined(find(all[table], "heavy_jGene")))
+		test.isFalse(is_undefined(find(all[table], "light_vGene")))
+		test.isTrue(is_undefined(find(all[table], "light_jGene")))
+		test.isTrue(is_undefined(find(all[table], "heavy_dGene")))
+	}
+	test.isFalse(is_undefined(find(all.sequences, "vGene")))
+	test.isFalse(is_undefined(find(all.sequences, "jHit")))
+
+	without := exportSpecs.variantSettings("blk", PROPERTIES, "imgt", undefined, true, true, "declared", false, [], false)
+	test.isTrue(is_undefined(find(without, "heavy_vGene")))
+	test.isTrue(is_undefined(find(pairCols.settings(undefined, true, false), "heavy_vGene")))
+}
+
+TestAGeneSaysWhereItComesFrom := func() {
+	for table, settings in everything(true, true, true) {
+		for c in settings.columns {
+			if text.contains(c.column, "Gene") || text.contains(c.column, "Hit") {
+				test.isTrue(text.contains(c.spec.annotations["pl7.app/description"], "named in the table"), table + "." + c.column)
+			}
+		}
+	}
+	for c in everything(true, false, true).sequences.columns {
+		if c.column == "vGene" {
+			test.isTrue(text.contains(c.spec.annotations["pl7.app/description"], "MiXCR"))
+		}
+	}
+	test.isEqual("inputTable", find(everything(true, true, true).variants, "heavy_vGene")["pl7.app/vdj/geneSource"])
+	test.isTrue(is_undefined(find(everything(true, false, true).variants, "heavy_vGene")["pl7.app/vdj/geneSource"]))
+}
+
+TestAGeneOfATableIsFoundAsAnyGene := func() {
+	spec := func(aminoAcid, column) {
+		for c in everything(true, aminoAcid, true).variants.columns {
+			if c.column == column {
+				return c.spec
+			}
+		}
+		return undefined
+	}
+	for column in ["heavy_vGene", "heavy_jHit", "light_vGene"] {
+		test.isEqual(spec(false, column).name, spec(true, column).name)
+		test.isEqual(spec(false, column).domain, spec(true, column).domain)
+	}
+}
+
+TestAPropertyKeepsTheNameFromTheTable := func() {
+	all := everything(true, true, true)
+	test.isEqual("Read depth of file", find(all.sequences, "prop_1")["pl7.app/label"])
+	test.isEqual("Read depth of file", find(all.clones, "prop_1_value")["pl7.app/label"])
+	test.isEqual("Signal (per Sequence)", find(all.clones, "prop_0_values")["pl7.app/label"])
+	test.isEqual("Signal (per Sequence)", find(all.variants, "prop_0_values")["pl7.app/label"])
+	test.isEqual("Signal (per Well)", find(everything(false, true, true).variants, "prop_0_values")["pl7.app/label"])
+}
+
+TestTheChainInTheTableShowsOnlyWhereTheMappingNamesIt := func() {
+	test.isEqual("Chain in Table", find(everything(true, true, true).sequences, "chain")["pl7.app/label"])
+	test.isEqual("Heavy Chain in Table", find(everything(true, true, true).pairs, "heavy_fileChain")["pl7.app/label"])
+	detected := everything(true, true, false)
+	test.isTrue(is_undefined(find(detected.sequences, "chain")))
+	test.isTrue(is_undefined(find(detected.pairs, "heavy_fileChain")))
+	test.isEqual("Heavy Chain", find(detected.pairs, "heavy_chain")["pl7.app/label"])
+}
+
+// The model finds each table by one column, so a table must keep it.
+TestTheColumnsTheModelAnchorsOnStay := func() {
+	for named in [true, false] {
+		all := everything(named, true, false)
+		test.isFalse(is_undefined(find(all.sequences, "well")))
+		test.isFalse(is_undefined(find(all.pairs, "well")))
+		test.isFalse(is_undefined(find(all.clones, "wellCount")))
+		test.isFalse(is_undefined(find(all.plates, "wells")))
+		test.isEqual(1, len(all.abundance.columns))
+	}
+}
+
+TestTheHelpFitsTheTable := func() {
+	help := func(settings, column) {
+		return find(settings, column)["pl7.app/description"]
+	}
+	declared := everything(false, true, true)
+	test.isTrue(text.contains(help(declared.clones, "pairStatus"), "first well behind the clone"))
+	test.isFalse(text.contains(help(declared.pairs, "pairStatus"), "behind the clone"))
+	test.isTrue(text.contains(help(declared.plates, "warning"), "Chain label disagrees"))
+	test.isFalse(text.contains(help(everything(false, true, false).plates, "warning"), "Chain label"))
+}
+
+TestAnEmptyWellOfATableHasNoRow := func() {
+	verdict := find(everything(false, true, true).wells, "verdict")
+	test.isTrue(text.contains(verdict["pl7.app/discreteValues"], "No row"))
+	test.isTrue(text.contains(verdict["pl7.app/graph/palette"], "\"No row\":8"))
+}
+
+TestTheSpecsOfTheColumnsStayAsTheyAre := func() {
+	before := exportSpecs.variantSettings("blk", PROPERTIES, "imgt", undefined, true, true, "declared", false, [], false, GENES)
+	after := everything(true, true, true).variants
+	test.isEqual(len(before.columns), len(after.columns))
+	for i, c in before.columns {
+		test.isEqual(c.spec.name, after.columns[i].spec.name)
+		test.isEqual(c.spec.domain, after.columns[i].spec.domain)
+		test.isEqual(c.spec.valueType, after.columns[i].spec.valueType)
+	}
+	test.isEqual(before.axes, after.axes)
+}

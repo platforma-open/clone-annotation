@@ -14,6 +14,7 @@ import csv
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -179,6 +180,30 @@ def test_the_summary_is_the_report_without_the_annotations():
     summary = json.load(open(summary_path))
     check("no annotations", "annotations" in summary, False)
     check("rest equal", summary, {k: v for k, v in full.items() if k != "annotations"})
+
+
+def test_the_summary_and_trace_reads_of_a_table_do_not_grow_with_its_rows():
+    def sizes(rows, table):
+        work = tempfile.mkdtemp()
+        report, csv_h, summary, traces = (
+            os.path.join(work, n) for n in ("report.json", "h.csv", "summary.json", "t.tsv"))
+        json.dump({"sequences": [
+            {"id": "m%d" % i, "plate": "set", "well": "name%04d" % i, "chain": "heavy",
+             "pairKey": "name%04d" % i, "source": "forward", "reads": ["Row %04d" % i]}
+            for i in range(rows)]}, open(report, "w"))
+        # Every second sequence is not numbered, so the failures are many too.
+        write_anarci(csv_h, [("m%d|0" % i, "120.0") for i in range(0, rows, 2)])
+        run_annotate(work, report, ["--csv_h", csv_h, "--amino-acid", "--out_summary", summary,
+                                    "--out_trace_reads_tsv", traces]
+                     + (["--table"] if table else []))
+        totals = json.load(open(summary))["total"]
+        check("totals are complete", (totals["wells"], totals["failed"]), (rows, rows // 2))
+        return os.path.getsize(summary), os.path.getsize(traces)
+
+    few, many = sizes(10, True), sizes(500, True)
+    check("summary", many[0] - few[0] < 100, True)
+    check("trace reads", many[1], few[1])
+    check("a set of files keeps its lists", sizes(500, False)[0] > 50 * 500, True)
 
 
 def test_the_numbered_frame_wins_and_a_dead_sequence_is_not_blamed():
@@ -998,6 +1023,9 @@ def test_the_plate_map_fills_every_well_and_splits_the_chains():
     check("the property", a1["prop_0"], "120")
     check("one chain only", (by[("C", "5")]["heavy_length"], by[("C", "5")]["light_length"]), ("120", ""))
     check("an empty well", (by[("H", "12")]["verdict"], by[("H", "12")]["heavy_length"]), ("No file", ""))
+    write_wells(out, verdicts, rows, seqs, [prop], empty="No row")
+    last = list(_csv.DictReader(open(out), delimiter="\t"))[-1]
+    check("an empty well of a table", (last["verdict"], last["reason"]), ("No row", "No row"))
 
 
 def test_a_wrong_label_is_caught_on_a_heavy_only_plate():
@@ -1318,6 +1346,78 @@ def test_amino_acid_clones_collapse_on_the_protein():
     check("two distinct clones on amino acid", len(table), 2)
     check("the shared protein is seen twice", table[0]["wellCount"], "2")
     check("both wells listed", table[0]["wells"], "Plate1 A1, Plate1 B2")
+
+
+def test_a_table_names_the_genes_of_a_clone():
+    from annotate import set_table_genes
+    rows = [sequence_aa("m0", "A1", "IGH", "H", "QVQLVESGGG"),
+            sequence_aa("m1", "A1", "IGL", "KL", "DIQMTQSPSS"),
+            sequence_aa("m2", "B2", "IGH", "H", "QVQLVESGGG"),
+            sequence_aa("m3", "B2", "IGL", "KL", "DIQMTQSPSS"),
+            sequence_aa("m4", "C3", "IGH", "H", "QVQLVESGGG"),
+            sequence_aa("m5", "C3", "IGL", "KL", "DIQMTQSPSS")]
+    for row, v, j in [(rows[0], ["IGHV3-23*01"], []), (rows[2], ["IGHV3-30*18"], ["IGHJ4"]),
+                      (rows[4], ["IGHV3-23*04"], ["IGHJ4"])]:
+        set_table_genes(row, {"v": v, "j": j})
+    (clone,) = clones_of_aa(rows)
+    check("every gene of the rows, once", clone["heavy_vGene"], "IGHV3-23, IGHV3-30")
+    check("every allele too", clone["heavy_vHit"], "IGHV3-23*01, IGHV3-30*18, IGHV3-23*04")
+    check("a row without the gene takes nothing away", clone["heavy_jGene"], "IGHJ4")
+    check("no allele was named", clone["heavy_jHit"], "")
+    check("the other chain has none", clone["light_vGene"], "")
+    check("the well keeps its own", rows[2]["vGene"], "IGHV3-30")
+
+
+def test_rows_of_a_clone_can_have_different_gene_columns():
+    # The second row has its chains swapped, so its heavy chain has the light columns' genes.
+    from annotate import set_table_genes
+    for first, second in [({"v": ["IGHV3-66"]}, {"v": ["IGHV3-66"], "j": ["IGHJ4*02"]}),
+                          ({"v": ["IGHV3-66"], "j": ["IGHJ4*02"]}, {"v": ["IGHV3-66"]})]:
+        rows = [sequence_aa("m0", "A1", "IGH", "H", "QVQLVESGGG"),
+                sequence_aa("m1", "A1", "IGL", "KL", "DIQMTQSPSS"),
+                sequence_aa("m2", "B2", "IGH", "H", "QVQLVESGGG"),
+                sequence_aa("m3", "B2", "IGL", "KL", "DIQMTQSPSS")]
+        set_table_genes(rows[0], first)
+        set_table_genes(rows[2], second)
+        (clone,) = clones_of_aa(rows)
+        check("no gene is lost", (clone["heavy_vGene"], clone["heavy_jHit"]),
+              ("IGHV3-66", "IGHJ4*02"))
+
+
+def test_the_allele_column_holds_names_with_an_allele():
+    from annotate import gene_fields
+    check("hit", gene_fields({"v": ["IGHV3-23*01", "IGHV3-30"]}),
+          {"vGene": "IGHV3-23, IGHV3-30", "vHit": "IGHV3-23*01"})
+
+
+def test_a_small_number_survives_the_summary():
+    from annotate import primary_value, summarise
+    check("one well", primary_value(["3.4e-9"], "Double"), 3.4e-9)
+    check("wells that agree", primary_value(["0.123456789"] * 3, "Double"), 0.123456789)
+    check("wells that differ", summarise(["2e-9", "4e-9", "5e-9"]),
+          {"min": 2e-9, "median": 4e-9, "max": 5e-9, "mean": 3.66667e-9})
+    check("at least four decimals", summarise(["1", "2", "2"])["mean"], 1.66667)
+    check("a large one too", summarise(["12345.1", "12345.2", "12345.2"])["mean"], 12345.1667)
+    check("around zero", summarise(["-1", "1"])["mean"], 0)
+
+
+def test_a_value_without_a_plate_reaches_no_clone_of_a_plate():
+    from annotate import keyed_by_plate, property_value
+    sheet = [{"name": "KD", "type": "Double", "values": {"A1": "1.5", "P2\u0000A1": "2.5"}}]
+    (prop,) = keyed_by_plate(sheet)
+    check("not another plate's", property_value(prop["values"], "P1", "A1"), None)
+    check("its own", property_value(prop["values"], "P2", "A1"), "2.5")
+
+
+def test_the_domains_of_an_scfv_take_the_genes_of_their_side():
+    from annotate import set_table_genes
+    calls = {"v": ["IGHV3-23*01", "IGKV1-39*01", "VH3"]}
+    genes = {}
+    for observed in ("H", "KL"):
+        entry = {"observedChain": observed}
+        set_table_genes(entry, calls, construct=True)
+        genes[observed] = entry["vGene"]
+    check("each its own", genes, {"H": "IGHV3-23", "KL": "IGKV1-39"})
 
 
 def test_amino_acid_collapse_leaves_the_nucleotide_path_alone():
@@ -1758,6 +1858,18 @@ def test_every_reason_is_explained_in_priority_order():
     mixed = [h for h in help_ if h["label"] == "Mixed sequence"][0]
     check("the limit in the text is the one in force", str(MIXED_LIMIT) in mixed["help"], True)
     check("kind travels with it", mixed["verdict"], "Warning")
+
+
+def test_the_reasons_of_a_table_speak_of_no_files_or_reads():
+    from annotate import reason_help
+    declared = reason_help(chains_declared=True, table=True)
+    check("only what a table can give", [h["label"] for h in declared],
+          ["Annotation failed", "Incomplete domain", "Non productive", "Missing chain",
+           "Chain label disagrees", "Ambiguous pairing"])
+    words = {w for h in declared for w in re.findall(r"[a-z]+", h["help"].lower())}
+    check("no words of a file set", words & {"file", "files", "read", "reads", "quality"}, set())
+    check("no chain was named", "Chain label disagrees" in
+          [h["label"] for h in reason_help(chains_declared=False, table=True)], False)
 
 
 def test_the_cli_writes_the_plate_table_and_the_verdicts():

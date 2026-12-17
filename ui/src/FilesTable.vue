@@ -7,26 +7,26 @@ import {
   basename,
   DEFAULT_QUALITY_THRESHOLD,
   getFilePathFromHandle,
+  identityInfo,
   isManyReadsForm,
+  isTableForm,
 } from "@platforma-open/milaboratories.clone-annotation.model";
-import type { PlAgHeaderComponentParams } from "@platforma-sdk/ui-vue";
 import {
   AgGridTheme,
   makeRowNumberColDef,
   PlAgCellFile,
   PlAgCellStatusTag,
-  PlAgColumnHeader,
   PlAgTextAndButtonCell,
 } from "@platforma-sdk/ui-vue";
 import type { ColDef, GridApi, GridOptions, GridReadyEvent, IRowNode } from "ag-grid-enterprise";
 import { AgGridVue } from "ag-grid-vue3";
 import { computed, ref, shallowRef } from "vue";
 import { useApp } from "./app";
+import { dataColumn } from "./data_column";
 import { cloneKey } from "./properties";
 import { poolKey } from "./selection_summary";
 import RawTraceViewer, { type RawTraceRead } from "./RawTraceViewer.vue";
 import type { SelectedFile } from "./trace_set";
-import { ALL_EXTENSIONS, compilePattern } from "./trace_set";
 
 const props = defineProps<{ files: SelectedFile[] }>();
 
@@ -59,9 +59,9 @@ const properties = computed(() => app.model.data.properties ?? []);
 
 // The join key must be built the same way the properties were, in `buildProperties`:
 // a record id for a name-keyed set, and the plate only when the files carry one.
-const pattern = computed(() => compilePattern(app.model.data.namePattern ?? "").pattern);
-const identityIsName = computed(() => pattern.value?.identityIsName ?? false);
-const hasPlate = computed(() => pattern.value?.hasPlate ?? false);
+const identity = computed(() => identityInfo(app.model.data));
+const identityIsName = computed(() => identity.value.isName);
+const hasPlate = computed(() => identity.value.hasPlate);
 
 /** The tag names the pattern declared, over the selected files. */
 const tagNames = computed(() => {
@@ -447,22 +447,7 @@ const sangerColumns = computed<ColDef<FileRow>[]>(() => [
     : []),
 ]);
 
-const dataColumn: ColDef<FileRow> = {
-  headerName: "Data",
-  field: "file",
-  flex: 2,
-  minWidth: 160,
-  cellClass: "files-data-cell",
-  cellStyle: { padding: 0 },
-  headerComponent: PlAgColumnHeader,
-  headerComponentParams: { type: "File" } satisfies PlAgHeaderComponentParams,
-  cellRenderer: "PlAgCellFile",
-  cellRendererParams: {
-    extensions: ALL_EXTENSIONS,
-    resolveProgress: (handle: ImportFileHandle | undefined) =>
-      handle ? app.progresses[handle] : undefined,
-  },
-};
+const fileColumn = dataColumn<FileRow>((row) => row.file);
 
 const columnDefs = computed<ColDef<FileRow>[]>(() =>
   isManyReads.value
@@ -470,13 +455,13 @@ const columnDefs = computed<ColDef<FileRow>[]>(() =>
         ...identityColumns.value,
         ...manyReadsColumns.value,
         ...tagAndPropertyColumns.value,
-        dataColumn,
+        fileColumn,
       ]
     : [
         ...identityColumns.value,
         ...tagAndPropertyColumns.value,
         ...sangerColumns.value,
-        dataColumn,
+        fileColumn,
       ],
 );
 
@@ -566,7 +551,8 @@ const gridOptions: GridOptions<FileRow> = {
   // needs to see what will be left out before importing. A read the block set
   // aside keeps its full colour now; the Status tag flags it instead.
   rowClassRules: {
-    "row-unmatched": (p) => p.data?.matched === false,
+    // A table has no name pattern to match.
+    "row-unmatched": (p) => p.data?.matched === false && !isTableForm(app.model.data.form),
   },
 };
 </script>
