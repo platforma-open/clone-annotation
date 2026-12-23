@@ -26,6 +26,7 @@ import sys
 import edlib
 
 from annotate import DECLARED_CLASS, LOCUS_CLASS, SIDES as CLASS_SIDES
+from receptors import IG, RECEPTORS, declared_class
 from read_fasta import COMPLEMENT, iter_fastq, mean_quality, open_text, six_frames
 
 POOL_ID = "p%05d"
@@ -39,6 +40,7 @@ NOT_ALIGNED = "Not aligned"
 NO_V = "No V gene"
 NO_J = "No J or C gene"
 CHAINS_DIFFER = "V and J on different chains"
+OTHER_RECEPTOR = "Chain of another receptor"
 NO_STRAND = "Read direction unknown"
 TIE = "Matched two CDR3 groups equally"
 NO_MATCH = "Didn't match a CDR3 group"
@@ -101,8 +103,20 @@ def require_columns(header, needed, what):
                  % (what, ", ".join(missing), " ".join(header)))
 
 
-def read_alignments(path):
-    """MiXCR's per-read table, by read index: the read's locus (or why it has none),
+ALPHA_DELTA = ("TRA", "TRD")
+
+
+def chain_locus(v, partner):
+    """The locus of a read's V and its J (or C), or "" when they are of two chains.
+    Alpha and delta chains share V genes, so the J tells which of the two it is."""
+    if v == partner or (v in ALPHA_DELTA and partner in ALPHA_DELTA):
+        return partner
+    return ""
+
+
+def read_alignments(path, receptor=IG):
+    """MiXCR's per-read table, by read index: the read's locus (or why it has none, as
+    for a chain of another receptor than the run's),
     its CDR3, the start and length of the target MiXCR aligned (the read or its
     reverse complement), and where its V alignment starts on that target with the
     30 nt from there (None and "" without one). Columns are read by header name; a
@@ -131,10 +145,12 @@ def read_alignments(path):
                 found, reason = "", NO_V
             elif not partner:
                 found, reason = "", NO_J
-            elif partner != v:
-                found, reason = "", CHAINS_DIFFER
             else:
-                found, reason = v, ""
+                found, reason = chain_locus(v, partner), ""
+                if not found:
+                    reason = CHAINS_DIFFER
+                elif found not in RECEPTORS[receptor].loci:
+                    found, reason = "", OTHER_RECEPTOR
             target = get("targetSequences").split(",")[0].upper()
             # MiXCR writes an alignment as refFrom|refTo|refLength|seqFrom|seqTo|...
             fields = get("bestVAlignment").split(",")[0].split("|")
@@ -433,9 +449,10 @@ def read_qscore(quality):
 
 
 def write_split(reads_path, alignments_path, distance, dissolve_under, min_reads, plan_path=None,
-                grouping=None, tie_min_reads=0, min_read_quality=0, cut_v=False):
+                grouping=None, tie_min_reads=0, min_read_quality=0, cut_v=False,
+                receptor=IG):
     grouping = grouping or Grouping()
-    alignments = read_alignments(alignments_path)
+    alignments = read_alignments(alignments_path, receptor)
     # Read Quality: one row per read, every read before any is dropped, with the plate
     # and well its pool belongs to.
     plan = json.loads(pathlib.Path(plan_path).read_text()) if plan_path else []
@@ -553,6 +570,7 @@ def write_split(reads_path, alignments_path, distance, dissolve_under, min_reads
         "pools": pools,
         "groups": groups,
         "clusters": clusters,
+        "receptor": receptor,
     }, indent=1, sort_keys=True))
     return 0
 
@@ -669,7 +687,18 @@ def sides_to_call(consensuses, side_reads, min_side_reads, min_side_share):
     return sides or [top_side]
 
 
-def declared_sides(plan, by_pool, side_reads):
+def holds_other_receptor(files):
+    """Whether a pool's reads are mostly chains of another receptor than the run's: more
+    of them were dropped for that than for any other reason, or counted."""
+    fates = collections.Counter()
+    for counts in files:
+        fates.update(counts.get("dropped", {}))
+        fates["counted"] += counts.get("counted", 0)
+    other = fates.pop(OTHER_RECEPTOR, 0)
+    return other > max(fates.values(), default=0)
+
+
+def declared_sides(plan, by_pool, side_reads, receptor=IG):
     """The side each pool of a declared chain gets, as {index: (side, note)}. A pool
     gets its named chain whenever it holds a consensus of it, noted "minority" when the
     other chain has more counted reads; without one, its largest side, noted "absent".
@@ -682,7 +711,7 @@ def declared_sides(plan, by_pool, side_reads):
         consensuses = by_pool.get(POOL_ID % index, [])
         if not pool.get("chain") or not consensuses:
             continue
-        named[index] = CLASS_SIDES.get(DECLARED_CLASS.get(pool["chain"].strip().lower(), ""))
+        named[index] = CLASS_SIDES.get(declared_class(pool["chain"], DECLARED_CLASS, receptor))
         largest[index] = largest_side(consensuses, side_reads.get(POOL_ID % index, {}))
         if pool.get("pairKey"):
             by_clone[pool["pairKey"]].append(index)
@@ -733,7 +762,7 @@ def write_contract(consensus_path, plan_path, manifest_path, split_path, min_sha
             side_reads[group["pool"]][side] += group["counted"]
             side_quality[group["pool"]][side] += group.get("usedQualitySum", 0)
 
-    chosen = declared_sides(plan, by_pool, side_reads)
+    chosen = declared_sides(plan, by_pool, side_reads, split.get("receptor", IG))
     sequences, set_aside, reads, nucleotides, frames = [], [], [], [], []
     for index, pool in enumerate(plan):
         seq_id = "s%05d" % index
@@ -751,6 +780,9 @@ def write_contract(consensus_path, plan_path, manifest_path, split_path, min_sha
             "filesMerged": len(paths),
             "totalReads": stats.get("reads"),
         }
+        other_receptor = not consensuses and holds_other_receptor(
+            [split["files"].get(f, {}) for f in pool.get("files", [])])
+        no_sequence = "Other receptor" if other_receptor else "No consensus"
         for file_id in pool.get("files", []):
             # Reads in the file, reads in a kept consensus, and every other read by why
             # it is not, for the Files table.
@@ -768,9 +800,10 @@ def write_contract(consensus_path, plan_path, manifest_path, split_path, min_sha
             reads.append(dict(row, kept=bool(consensuses)))
             if not consensuses:
                 set_aside.append({"path": row["path"], "plate": row["plate"],
-                                  "reason": "No consensus"})
+                                  "reason": no_sequence})
         if not consensuses:
-            sequences.append(dict(base, source="none", reads=[], reason="No consensus"))
+            sequences.append(dict(base, source="none", reads=[], reason=no_sequence,
+                                  **({"otherReceptor": True} if other_receptor else {})))
             continue
         pool_sides = side_reads.get(pool_id, {})
         note = ""
@@ -874,6 +907,8 @@ def main(argv):
                             "count (0 = off)")
     split.add_argument("--cut-at-v", action="store_true",
                        help="cut each read where its V alignment starts, before the grouping")
+    split.add_argument("--receptor", choices=sorted(RECEPTORS), default=IG,
+                       help="drop reads of any other receptor's chains")
     split.add_argument("--plan", help="the pool plan, for each read's plate and well in reads.tsv")
 
     contract = commands.add_parser("contract")
@@ -902,7 +937,8 @@ def main(argv):
         return write_split(args.reads, args.alignments,
                            Distance(args.distance_floor, args.distance_share),
                            args.dissolve_under, args.min_reads, args.plan, grouping,
-                           args.tie_min_reads, args.min_read_quality, args.cut_at_v)
+                           args.tie_min_reads, args.min_read_quality, args.cut_at_v,
+                           args.receptor)
     # No consensus file when no cluster was big enough to assemble: every pool then
     # gets "No consensus".
     return write_contract(args.consensus, args.plan, args.manifest, args.split, args.min_share,

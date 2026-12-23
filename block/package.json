@@ -58,7 +58,8 @@
         "upstream",
         "sanger",
         "trace",
-        "antibody"
+        "antibody",
+        "tcr"
       ]
     }
   }

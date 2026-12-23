@@ -9,6 +9,9 @@
  * `{{Name=x}}` to give a value when the token's `[ ]` section is absent.
  */
 
+import type { Receptor } from "@platforma-open/milaboratories.clone-annotation.kind";
+import { isTcr } from "./receptors";
+
 export type Range = { from: number; to: number };
 
 /** A field's value and where each copy of it sits. A value from a default has no range. */
@@ -110,6 +113,23 @@ const CHAIN_WORDS = [
   "IgE",
 ];
 
+// Read by default only when the run is set to a T-cell receptor: in an antibody set "gamma"
+// is a heavy chain and "alpha" may be anything, so there the pattern has to list them.
+const TCR_CHAIN_WORDS = [
+  "alpha",
+  "beta",
+  "gamma",
+  "delta",
+  "TRA",
+  "TRB",
+  "TRG",
+  "TRD",
+  "TCRA",
+  "TCRB",
+  "TCRG",
+  "TCRD",
+];
+
 // Capillary sequencing reads a template from each end, marked F/R or fwd/rev.
 // Not Illumina's R1/R2, though those are accepted for sets named that way. No list
 // is taken: the workflow has to know which end each value names.
@@ -167,9 +187,15 @@ export function readEnd(direction: string): "forward" | "reverse" | undefined {
   return undefined;
 }
 
+const TCR_CHAIN = oneOf([...CHAIN_WORDS, ...TCR_CHAIN_WORDS], anyCase);
+
+function defaultValues(field: Field, receptor: Receptor | undefined): string {
+  return field === "chain" && isTcr(receptor) ? TCR_CHAIN : DEFAULT_VALUES[field];
+}
+
 /** Whether the field's own token, with no list, would read this value. */
-export function fieldAccepts(field: Field, value: string): boolean {
-  return new RegExp(`^(?:${DEFAULT_VALUES[field]})$`).test(value);
+export function fieldAccepts(field: Field, value: string, receptor?: Receptor): boolean {
+  return new RegExp(`^(?:${defaultValues(field, receptor)})$`).test(value);
 }
 
 // Longer names first, so `w` does not take the "W" of "Well".
@@ -368,7 +394,7 @@ export class PathPattern {
     return reason === undefined ? { match: result } : { reason };
   }
 
-  static parse(pattern: string): PathPattern {
+  static parse(pattern: string, receptor?: Receptor): PathPattern {
     let groupCounter = 1;
     const slots: Partial<Record<Field, Slot>> = {};
     const tagSlots: Record<string, Slot> = {};
@@ -429,7 +455,7 @@ export class PathPattern {
         }
         if (field === "direction" && list !== undefined)
           throw new Error(`{{Direction}} takes F/R, fwd/rev, forward/reverse or 1/2, not a list`);
-        values = list !== undefined ? oneOf(list, escapeRegExp) : DEFAULT_VALUES[field];
+        values = list !== undefined ? oneOf(list, escapeRegExp) : defaultValues(field, receptor);
         slot = slots[field] ??= { groups: [], optional: [], ranges: [] };
         (raw[field] ??= []).push(range);
       }

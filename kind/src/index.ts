@@ -16,6 +16,12 @@ export type Property = {
 /** Region numbering conventions ANARCI implements. */
 export type NumberingScheme = "imgt" | "kabat" | "chothia";
 
+/**
+ * The receptor a set holds: antibodies, alpha/beta or gamma/delta T-cell receptors.
+ * One per run. Spelled as `pl7.app/vdj/receptor` carries it.
+ */
+export type Receptor = "IG" | "TCRAB" | "TCRGD";
+
 /** Which well verdicts reach the exported variants. */
 export type ExportWells = "passed" | "passedAndWarning" | "all";
 
@@ -35,7 +41,8 @@ export type FileShape = "perFile" | "combined" | "manyReads";
  * the way MiXCR takes them, so nothing has to translate the value on the way.
  *
  * The library does not cover every locus for every species: `alpaca` and
- * `spalax` hold heavy chains only, and `gallus` has lambda but no kappa.
+ * `spalax` hold heavy chains only, and `gallus` has lambda but no kappa. T-cell
+ * receptor genes exist for six of them, see the model's `speciesOptionsFor`.
  */
 export type Species =
   | "alpaca"
@@ -71,7 +78,13 @@ export type BlockParams = {
   /** Per-position Phred floor. Below it a sequence is set aside with a reason, not dropped. */
   qualityThreshold?: number;
 
-  /** Region numbering convention; travels with the result as `pl7.app/vdj/numberingSchema`. */
+  /** Which receptor the set holds. Absent means antibodies. */
+  receptor?: Receptor;
+
+  /**
+   * Region numbering convention; travels with the result as `pl7.app/vdj/numberingSchema`.
+   * A T-cell receptor set is numbered by IMGT whatever this says.
+   */
   numberingScheme?: NumberingScheme;
 
   /**
@@ -85,6 +98,7 @@ export type BlockParams = {
 };
 
 const NUMBERING_SCHEMES: NumberingScheme[] = ["imgt", "kabat", "chothia"];
+const RECEPTORS: Receptor[] = ["IG", "TCRAB", "TCRGD"];
 const EXPORT_WELLS: ExportWells[] = ["passed", "passedAndWarning", "all"];
 const INPUT_FORMS: InputForm[] = ["trace", "fastaNt", "fastaAa", "fastqNt", "fastqOnt"];
 const FILE_SHAPES: FileShape[] = ["perFile", "combined", "manyReads"];
@@ -122,8 +136,16 @@ function asOneOf<T extends string>(value: unknown, allowed: T[], field: string):
 function parseInitializationParams(value: unknown): BlockParams {
   assertParamsObject(value);
 
-  const { form, fileShape, namePattern, qualityThreshold, numberingScheme, species, exportWells } =
-    value;
+  const {
+    form,
+    fileShape,
+    namePattern,
+    qualityThreshold,
+    receptor,
+    numberingScheme,
+    species,
+    exportWells,
+  } = value;
 
   if (qualityThreshold !== undefined) {
     if (typeof qualityThreshold !== "number" || !Number.isFinite(qualityThreshold))
@@ -136,6 +158,7 @@ function parseInitializationParams(value: unknown): BlockParams {
     fileShape: asOneOf(fileShape, FILE_SHAPES, "fileShape"),
     namePattern: asString(namePattern, "namePattern"),
     qualityThreshold: qualityThreshold as number | undefined,
+    receptor: asOneOf(receptor, RECEPTORS, "receptor"),
     numberingScheme: asOneOf(numberingScheme, NUMBERING_SCHEMES, "numberingScheme"),
     species: asOneOf(species, SPECIES, "species"),
     exportWells: asOneOf(exportWells, EXPORT_WELLS, "exportWells"),

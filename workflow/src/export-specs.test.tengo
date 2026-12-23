@@ -405,3 +405,51 @@ TestTheMismatchTrackIsRelabelledWhenReferencesAreDeclared := func() {
 	test.isEqual("Heavy Germline nt", labelOf(plain))
 	test.isEqual("Heavy Germline / Reference nt", labelOf(withRef))
 }
+
+// The receptor names both chains, in the specs and the labels. The column ids stay
+// heavy_ and light_, which is how annotate.py writes the table.
+TestATcrRunNamesItsReceptorAndChains := func() {
+	names := { TCRAB: ["Beta", "Alpha"], TCRGD: ["Delta", "Gamma"] }
+	for receptor, sides in names {
+		s := exportSpecs.variantSettings("blk", undefined, "imgt", undefined, false, false, "declared", false, undefined, false, receptor)
+		domain := s.axes[0].spec.domain
+		test.isEqual(receptor, domain["pl7.app/vdj/receptor"])
+		test.isEqual(sides[0] + "+" + sides[1], domain["pl7.app/vdj/receptorChains"])
+		seen := {}
+		for c in s.columns {
+			seen[c.column] = c.spec
+		}
+		heavy := seen["heavy_aa_CDR3"]
+		light := seen["light_aa_CDR3"]
+		test.isEqual(sides[0] + " CDR3 aa", heavy.annotations["pl7.app/label"])
+		test.isEqual(sides[1] + " CDR3 aa", light.annotations["pl7.app/label"])
+		test.isEqual("A", heavy.domain["pl7.app/vdj/scClonotypeChain"])
+		test.isEqual("B", light.domain["pl7.app/vdj/scClonotypeChain"])
+		test.isTrue(is_undefined(seen["heavy_isotype"]), "a T-cell chain has no isotype")
+		test.isTrue(!is_undefined(seen["heavy_dGene"]), "the D gene stays")
+	}
+}
+
+TestEveryFrameSharesTheKeyAxisForATcrRun := func() {
+	variant := exportSpecs.variantSettings("blk", undefined, "imgt", undefined, false, false, "declared", false, undefined, false, "TCRAB").axes[0].spec
+	test.isEqual(variant, exportSpecs.abundanceSettings("blk", false, false, "declared", "TCRAB").axes[1].spec)
+	trace := exportSpecs.traceFileColumn("blk", "light", false, "declared", "TCRAB")
+	test.isEqual(variant, trace.axesSpec[0])
+	test.isEqual("Alpha Trace File", trace.annotations["pl7.app/label"])
+	test.isEqual(variant, exportSpecs.stateMatrixSettings("blk", "declared", "TCRAB").axes[0].spec)
+}
+
+TestAnUnsetReceptorIsAnAntibody := func() {
+	unset := exportSpecs.variantSettings("blk", undefined, "imgt", undefined)
+	named := exportSpecs.variantSettings("blk", undefined, "imgt", undefined, false, false, undefined, false, undefined, false, "IG")
+	test.isEqual(len(unset.columns), len(named.columns))
+	domains := {}
+	for c in named.columns {
+		domains[c.column] = c.spec.domain
+	}
+	for c in unset.columns {
+		test.isEqual(c.spec.domain, domains[c.column])
+	}
+	test.isEqual("IG", unset.axes[0].spec.domain["pl7.app/vdj/receptor"])
+	test.isEqual("Heavy+Light", unset.axes[0].spec.domain["pl7.app/vdj/receptorChains"])
+}

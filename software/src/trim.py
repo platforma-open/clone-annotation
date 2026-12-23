@@ -1,6 +1,6 @@
-"""Trim each consensus to its antibody domain before the main MiXCR align.
+"""Trim each consensus to its variable domain before the main MiXCR align.
 
-A Sanger read of an antibody construct runs from the signal peptide through the V domain
+A Sanger read of a receptor chain runs from the signal peptide through the V domain
 and on into the constant region. With that 3' tail present, MiXCR over-extends V across the
 whole read and never aligns D or J, so CDR3, FR4 and the D and J genes come back as
 not-covered. ANARCI finds the domain by shape, so this cuts each read to the numbered
@@ -15,6 +15,7 @@ import argparse
 
 from annotate import (BUCKETS, MARGIN_NT, SCFV_ID_SEP, domain_nt_span, read_anarci, read_fasta,
                       reverse_complement, scfv_split)
+from receptors import IG, RECEPTORS, split_buckets
 from regions import SCHEMES
 
 
@@ -36,11 +37,13 @@ def main(argv=None):
     p.add_argument("--sequences", required=True, help="The consensus nucleotides, one per id")
     p.add_argument("--scheme", required=True, choices=SCHEMES)
     p.add_argument("--out", required=True, help="The trimmed FASTA for the main MiXCR align")
+    p.add_argument("--receptor", choices=sorted(RECEPTORS), default=IG)
     for bucket in BUCKETS:
         p.add_argument("--csv_%s" % bucket.lower(), required=False)
     args = p.parse_args(argv)
 
-    by_bucket = {b: read_anarci(getattr(args, "csv_%s" % b.lower())) for b in BUCKETS}
+    by_bucket, _other = split_buckets(
+        {b: read_anarci(getattr(args, "csv_%s" % b.lower())) for b in BUCKETS}, args.receptor)
     nucleotides = read_fasta(args.sequences)
     with open(args.out, "w") as handle:
         for sid, nt in nucleotides.items():

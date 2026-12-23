@@ -1,5 +1,6 @@
 help := import(":result-help")
 sequenceCols := import(":sequence-cols")
+receptors := import(":receptors")
 
 // The p-column shape of the pair table: one row per well, its two chains
 // side by side.
@@ -21,7 +22,7 @@ TYPES := {
 	vGene: "String", dGene: "String", jGene: "String"
 }
 
-// The pair is read as an antibody: what its two CDR3s are and where they
+// The pair is read as one receptor: what its two CDR3s are and where they
 // came from. Everything else is in the column chooser.
 SHOWN := {
 	plate: true, well: true, pairStatus: true, qcReason: true,
@@ -82,6 +83,7 @@ settings := func(sides, ...opts) {
 	// A many-reads (nanopore) side is a consensus: its labels and help are the
 	// Sequences table's, and the Sanger-only fields are left out.
 	manyReads := len(opts) > 1 && opts[1] == true
+	receptor := receptors.of(len(opts) > 2 ? opts[2] : undefined)
 
 	columns := [
 		col("plate", "String", "Plate"),
@@ -92,7 +94,7 @@ settings := func(sides, ...opts) {
 
 	isGene := { vGene: true, dGene: true, jGene: true }
 	for side in sides {
-		title := side == "heavy" ? "Heavy" : "Light"
+		title := receptor.titles[side]
 		for f in PER_SIDE {
 			if aminoAcid && isGene[f] == true {
 				continue

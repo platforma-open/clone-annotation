@@ -4,10 +4,14 @@ import {
   defaultQualityThreshold,
   EXPORT_WELLS_OPTIONS,
   isManyReadsForm,
+  isTcr,
   NUMBERING_SCHEME_OPTIONS,
+  RECEPTOR_OPTIONS,
   recordCheckKeyFor,
   recordCheckPending,
-  SPECIES_OPTIONS,
+  runNumberingScheme,
+  speciesIssue,
+  speciesOptionsFor,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   PlAlert,
@@ -28,7 +32,9 @@ import { compilePattern, describeCombined, describeSelection } from "./trace_set
 
 const app = useApp();
 
-const compiled = computed(() => compilePattern(app.model.data.namePattern ?? ""));
+const compiled = computed(() =>
+  compilePattern(app.model.data.namePattern ?? "", app.model.data.receptor),
+);
 
 // A combined set shows one row per record, matched on its header; every other
 // shape shows one row per file, matched on its path.
@@ -61,6 +67,14 @@ const uploadError = computed(() => {
   if (message.includes("MTimeError")) return "a file changed after it was picked";
   if (message.includes("NoFileForUploading")) return "a file is no longer where it was picked from";
   return "a file could not be uploaded";
+});
+
+const tcr = computed(() => isTcr(app.model.data.receptor));
+const speciesOptions = computed(() => speciesOptionsFor(app.model.data.receptor));
+
+const speciesError = computed(() => {
+  const { receptor, species } = app.model.data;
+  return species ? speciesIssue(receptor, species) : "Species is required";
 });
 </script>
 
@@ -133,10 +147,24 @@ const uploadError = computed(() => {
     <template #title>Settings</template>
 
     <PlDropdown
-      v-model="app.model.data.species"
-      :options="SPECIES_OPTIONS"
+      v-model="app.model.data.receptor"
+      :options="RECEPTOR_OPTIONS"
       :required="true"
-      :error="!app.model.data.species ? 'Species is required' : undefined"
+      :error="!app.model.data.receptor ? 'Receptor is required' : undefined"
+      label="Receptor"
+      data-testid="settings-receptor"
+    >
+      <template #tooltip>
+        What the set holds: antibodies or one kind of T-cell receptor (TCR). A sequence of another
+        receptor fails with the reason "Other receptor".
+      </template>
+    </PlDropdown>
+
+    <PlDropdown
+      v-model="app.model.data.species"
+      :options="speciesOptions"
+      :required="true"
+      :error="speciesError"
       label="Species"
       data-testid="settings-species"
     >
@@ -147,16 +175,18 @@ const uploadError = computed(() => {
     </PlDropdown>
 
     <PlDropdown
-      v-model="app.model.data.numberingScheme"
+      :model-value="runNumberingScheme(app.model.data)"
       :options="NUMBERING_SCHEME_OPTIONS"
       :required="true"
-      :error="!app.model.data.numberingScheme ? 'Numbering scheme is required' : undefined"
+      :disabled="tcr"
+      :error="!tcr && !app.model.data.numberingScheme ? 'Numbering scheme is required' : undefined"
       label="Numbering scheme"
       data-testid="settings-numbering-scheme"
+      @update:model-value="(scheme) => (app.model.data.numberingScheme = scheme)"
     >
       <template #tooltip>
         Where the framework and CDR boundaries fall. The three conventions draw them differently, so
-        pick the one your data and collaborators use.
+        pick the one your data and collaborators use. T-cell receptors are always numbered by IMGT.
       </template>
     </PlDropdown>
 

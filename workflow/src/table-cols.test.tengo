@@ -1,4 +1,5 @@
 json := import("json")
+text := import("text")
 test := import("@platforma-sdk/workflow-tengo:test")
 sequenceCols := import(":sequence-cols")
 pairCols := import(":pair-cols")
@@ -117,4 +118,34 @@ TestTheReadChartsDrawTheirThresholds := func() {
 	test.isEqual("Quality threshold", lines.meanQuality[0].label)
 	test.isEqual(100, lines.usableLength[0].value)
 	test.isEqual("Minimum length", lines.usableLength[0].label)
+}
+
+// Every word a scientist reads: the labels and the tooltips.
+wordsOf := func(settings) {
+	out := ""
+	for c in settings.columns {
+		out += " " + c.spec.annotations["pl7.app/label"]
+		if !is_undefined(c.spec.annotations["pl7.app/description"]) {
+			out += " " + c.spec.annotations["pl7.app/description"]
+		}
+	}
+	return text.to_lower(out)
+}
+
+TestATcrRunSpeaksOfItsOwnChains := func() {
+	for s in [
+		sequenceCols.settings(undefined, false, false, true, "TCRAB"),
+		pairCols.settings(undefined, false, false, "TCRAB"),
+		cloneCols.settings(undefined, undefined, false, false, false, undefined, false, "TCRAB"),
+		plateCols.settings(undefined, false, true, true, "TCRAB"),
+		wellCols.settings(undefined, undefined, false, "TCRAB")
+	] {
+		words := wordsOf(s)
+		for word in ["heavy", "light", "antibod", "kappa", "isotype"] {
+			test.isFalse(text.contains(words, word), word)
+		}
+	}
+	clones := wordsOf(cloneCols.settings(undefined, undefined, false, false, false, undefined, false, "TCRGD"))
+	test.isTrue(text.contains(clones, "delta cdr3 aa"))
+	test.isTrue(text.contains(clones, "gamma cdr3 aa"))
 }

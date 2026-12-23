@@ -131,7 +131,7 @@ def write_anarci(path, rows):
             )
 
 
-def write_anarci_typed(path, rows, chain_type):
+def write_anarci_typed(path, rows, chain_type, residues=None):
     """Like write_anarci, but with a chain type and a per-row start, for the scFv
     tests where a light domain sits after a heavy one in the same read."""
     header = ["Id", "domain_no", "chain_type", "score", "seqstart_index"] + [
@@ -142,7 +142,8 @@ def write_anarci_typed(path, rows, chain_type):
         writer.writerow(header)
         for record, score, start in rows:
             writer.writerow([record, "0", chain_type, score, str(start)]
-                            + [residue(n) for n in range(1, 131)])
+                            + [(residues or {}).get(record, {}).get(n, residue(n))
+                               for n in range(1, 131)])
 
 
 def full_header(line):
@@ -1749,9 +1750,11 @@ def test_a_clone_carries_the_verdict_of_its_best_well():
 
 
 def test_every_reason_is_explained_in_priority_order():
-    from annotate import (WARNING_REASONS, FAILED_REASONS, MANY_READS_ONLY, MIXED_LIMIT,
-                          reason_help)
-    help_ = reason_help()
+    from annotate import (CLASS_UNCLEAR, WARNING_REASONS, FAILED_REASONS, MANY_READS_ONLY,
+                          MIXED_LIMIT, reason_help)
+    help_ = reason_help(receptor="TCRAB")
+    check("alpha and delta are a T-cell matter",
+          CLASS_UNCLEAR in [h["label"] for h in reason_help()], False)
     check("one entry per reason", [h["label"] for h in help_],
           [r for r in FAILED_REASONS + WARNING_REASONS if r not in MANY_READS_ONLY])
     check("none left empty", all(h["help"] for h in help_), True)
@@ -1775,12 +1778,291 @@ def test_the_cli_writes_the_plate_table_and_the_verdicts():
     check("one verdict per well", [(w["well"], w["verdict"]) for w in result["wells"]],
           [("A1", "Passed"), ("A2", "Failed")])
     check("total in the report", (result["total"]["wells"], result["total"]["passed"]), (2, 1))
-    check("reasons explained in the report", len(result["reasonHelp"]), 8)
+    check("reasons explained in the report", len(result["reasonHelp"]), 9)
     check("a heavy-only set reports one side", result["sides"], ["heavy"])
     table = list(csv.DictReader(open(plates_tsv), delimiter="\t"))
     check("one plate row", [(r["plate"], r["wells"], r["failed"]) for r in table],
           [("Plate1", "2", "1")])
     check("the dead well is the problem", table[0]["mainProblem"], "Low read quality (1)")
+
+
+# ANARCI's numbering of one record: labels, residues, score, start, chain type.
+def domain(score, start=0, chain="H"):
+    return (*numbered(1, 130), score, start, chain)
+
+
+def test_an_alpha_beta_run_reads_a_delta_call_as_alpha():
+    from receptors import split_buckets
+    own, other = split_buckets(
+        {"H": {"h|0": domain(90.0)}, "B": {"b|0": domain(150.0)},
+         "A": {"x|0": domain(100.0), "y|0": domain(140.0)},
+         "D": {"x|0": domain(130.0), "y|0": domain(120.0), "z|0": domain(110.0)}}, "TCRAB")
+    check("beta and alpha are the run's classes", sorted(own), ["A", "B"])
+    check("the better of the two calls wins",
+          {r: f[2] for r, f in own["A"].items()}, {"x|0": 130.0, "y|0": 140.0, "z|0": 110.0})
+    check("the antibody chain is left over", other, {"H": {"h|0": domain(90.0)}})
+
+
+def test_a_gamma_delta_run_reads_an_alpha_call_as_delta():
+    from receptors import split_buckets
+    own, other = split_buckets({"A": {"x|0": domain(100.0)}, "G": {"g|0": domain(90.0)}}, "TCRGD")
+    check("classes", (list(own["D"]), list(own["G"])), (["x|0"], ["g|0"]))
+    check("nothing left over", other, {})
+
+
+def test_an_antibody_run_keeps_only_its_own_classes():
+    from receptors import split_buckets
+    own, other = split_buckets({"H": {"h|0": domain(90.0)}, "KL": {},
+                                "D": {"d|0": domain(80.0)}}, "IG")
+    check("own", own, {"H": {"h|0": domain(90.0)}, "KL": {}})
+    check("other", other, {"D": {"d|0": domain(80.0)}})
+
+
+def test_what_tells_alpha_from_delta():
+    from receptors import contradicted_class
+    alpha, delta = "FGSGTKLNVKP", "FGKGTRVTVEP"
+    for name, chain, receptor, evidence, expected in (
+            ("TRDJ in an alpha/beta run", "A", "TCRAB", {"j_gene": "TRDJ1"}, "D"),
+            ("TRAJ in a gamma/delta run", "D", "TCRGD", {"j_gene": "TRAJ33"}, "A"),
+            ("TRAJ agrees", "A", "TCRAB", {"j_gene": "TRAJ33", "fr4": alpha}, None),
+            ("a delta FR4 with no J gene", "A", "TCRAB", {"j_gene": "-", "fr4": delta}, "D"),
+            ("a delta FR4 placed on a TRAJ gene", "A", "TCRAB",
+             {"j_gene": "TRAJ33", "fr4": delta}, "D"),
+            ("a near-delta FR4 on a TRAJ gene is alpha", "A", "TCRAB",
+             {"j_gene": "TRAJ45", "fr4": "FGKGTQLIIEP"}, None),
+            ("a delta C gene", "A", "TCRAB", {"c_gene": "TRDC"}, "D"),
+            ("an alpha FR4 in a gamma/delta run", "D", "TCRGD", {"fr4": alpha}, "A"),
+            ("nothing to ask", "A", "TCRAB", {"j_gene": None}, None),
+            ("a cut FR4", "A", "TCRAB", {"fr4": delta[:6]}, None),
+            ("beta is never asked", "B", "TCRAB", {"j_gene": "TRDJ1"}, None)):
+        check(name, contradicted_class(chain, receptor, **evidence), expected)
+
+
+D_HIT = {
+    "vAlignment": "68|362|383|0|290||900.0", "jAlignment": "19|71|71|310|362||520.0",
+    "dGene": "IGHD2-8", "dHit": "IGHD2-8*00", "dAlignment": "48|56|93|296|304||40.0",
+    "vdJunctionLen": "6", "djJunctionLen": "6",
+    "allDHits": "IGHD2-8*00(40),TRBD1*00(35),TRBD2*00(30)",
+    "allDAlignments": "48|56|93|296|304||40.0;12|19|36|295|302||35.0;30|36|48|303|309||30.0",
+    "mixcrSegmentsNt": "0:0:0:12|2:0:13:20|3:0:21:30",
+}
+
+
+def test_a_beta_chain_keeps_the_best_d_gene_of_its_own():
+    from receptors import keep_own_d
+    kept = keep_own_d(D_HIT, "B")
+    check("the best TRBD, not the antibody's",
+          (kept["dGene"], kept["dHit"], kept["dAlignment"]),
+          ("TRBD1", "TRBD1*00", "12|19|36|295|302||35.0"))
+    check("the junctions follow it", (kept["vdJunctionLen"], kept["djJunctionLen"]), ("5", "8"))
+    check("the other D's segments are dropped", kept["mixcrSegmentsNt"], "")
+    check("the given hit is not changed", D_HIT["dGene"], "IGHD2-8")
+
+
+def test_a_chain_without_a_d_gene_of_its_own_has_none():
+    from receptors import keep_own_d
+    for name, chain, hit in (
+            ("alpha has no D", "A", D_HIT),
+            ("beta with an antibody's D only", "B",
+             dict(D_HIT, allDHits="IGHD2-8*00(40)", allDAlignments="48|56|93|296|304||40.0"))):
+        kept = keep_own_d(hit, chain)
+        check(name, (kept["dGene"], kept["dHit"], kept["dAlignment"], kept["vdJunctionLen"]),
+              ("", "", "", "no_d_gene"))
+        check("%s: the V and J segments stay" % name, kept["mixcrSegmentsNt"], "0:0:0:12|3:0:21:30")
+
+
+def test_a_right_d_gene_and_an_antibody_s_are_left_alone():
+    from receptors import keep_own_d
+    right = dict(D_HIT, dHit="TRBD2*00", dGene="TRBD2")
+    check("beta with TRBD", keep_own_d(right, "B"), right)
+    check("antibody", keep_own_d(D_HIT, "H"), D_HIT)
+    check("no D at all", keep_own_d(dict(D_HIT, dHit="-"), "A"), dict(D_HIT, dHit="-"))
+
+
+def test_a_t_cell_constant_gene_goes_to_its_side():
+    from annotate import constant_side
+    check("sides", [constant_side({"cGene": g}) for g in
+                    ("TRBC1", "TRDC", "TRAC", "TRGC2", "IGHG1", "IGKC", "IGLC2", "", "-")],
+          ["heavy", "heavy", "light", "light", "heavy", "light", "light", None, None])
+
+
+def tcr_run(receptor, chains, reads, residues=None):
+    """An annotate run over amino-acid reads: chains is [(id, well, declared)] or whole
+    report records, reads is {bucket: [record id or (record id, domain start)]}, and
+    residues gives a record's own residues, {record id: {position: residue}}."""
+    work = tempfile.mkdtemp()
+    report = os.path.join(work, "report.json")
+    json.dump({"sequences": [
+        c if isinstance(c, dict) else
+        {"id": c[0], "plate": "P1", "well": c[1], "chain": c[2], "source": "merged"}
+        for c in chains]}, open(report, "w"))
+    extra = ["--amino-acid", "--chains-declared", "--receptor", receptor]
+    for bucket, records in reads.items():
+        path = os.path.join(work, bucket + ".csv")
+        placed = [r if isinstance(r, tuple) else (r, 0) for r in records]
+        write_anarci_typed(path, [(r + "|0", "150.0", start) for r, start in placed], bucket,
+                           {r + "|0": given for r, given in (residues or {}).items()})
+        extra += ["--csv_%s" % bucket.lower(), path]
+    pairs, sequences = os.path.join(work, "pairs.tsv"), os.path.join(work, "sequences.tsv")
+    result = run_annotate(work, report,
+                          extra + ["--out_pairs_tsv", pairs, "--out_sequences_tsv", sequences])
+    return (result, list(csv.DictReader(open(pairs), delimiter="\t")),
+            {r["well"] + r["chain"]: r for r in csv.DictReader(open(sequences), delimiter="\t")})
+
+
+def test_an_alpha_beta_well_pairs_when_anarci_calls_the_alpha_delta():
+    result, pairs, sequences = tcr_run(
+        "TCRAB", [("a", "A1", "TRA"), ("b", "A1", "TRB")], {"D": ["a"], "B": ["b"]})
+    check("paired", [a["pairStatus"] for a in result["annotations"]], ["Paired", "Paired"])
+    check("the class shown is alpha", sequences["A1TRA"]["observedChain"], "A")
+    check("the label agrees", sequences["A1TRA"]["qcReason"], "Passed")
+    check("one pair with both sides", [(p["heavy_aa_CDR3"] != "", p["light_aa_CDR3"] != "")
+                                       for p in pairs], [(True, True)])
+
+
+def test_a_chain_of_another_receptor_fails_with_its_own_reason():
+    result, _pairs, sequences = tcr_run(
+        "IG", [("h", "A1", "IGH"), ("k", "A1", "IGK"), ("b", "B1", "TRB")],
+        {"H": ["h"], "KL": ["k"], "B": ["b"]})
+    check("the antibody passes", sequences["A1IGH"]["qcReason"], "Passed")
+    check("the T-cell chain does not", sequences["B1TRB"]["qcReason"], "Other receptor")
+    check("it is no chain of the run", sequences["B1TRB"]["observedChain"], "")
+    check("the well says why", {w["well"]: w["reason"] for w in result["wells"]},
+          {"A1": "Passed", "B1": "Other receptor"})
+    help_ = {r["label"]: r["help"] for r in result["reasonHelp"]}
+    check("the help names the setting", "This run is set to Antibody" in help_["Other receptor"], True)
+
+
+DELTA_FR4 = dict(zip(range(118, 129), "FGKGTRVTVEP"))
+
+
+def test_a_delta_chain_is_no_alpha_chain_without_a_j_gene():
+    _result, _pairs, sequences = tcr_run(
+        "TCRAB", [("d", "A1", ""), ("a", "B1", "")], {"D": ["d", "a"]}, {"d": DELTA_FR4})
+    check("a delta FR4", (sequences["A1"]["qcReason"], sequences["A1"]["observedChain"]),
+          ("Other receptor", ""))
+    check("another FR4", (sequences["B1"]["qcReason"], sequences["B1"]["observedChain"]),
+          ("Passed", "A"))
+
+
+def test_a_chain_that_may_be_alpha_or_delta_gets_a_warning():
+    # Two residues away from a delta FR4, so it tells neither.
+    unclear = dict(DELTA_FR4)
+    unclear.update({127: "Q", 128: "S"})
+    result, _pairs, sequences = tcr_run(
+        "TCRAB", [("d", "A1", ""), ("a", "B1", "")], {"D": ["d"], "A": ["a"]},
+        {"d": unclear, "a": unclear})
+    check("ANARCI said delta", sequences["A1"]["qcReason"], "Alpha or delta unclear")
+    check("ANARCI said alpha", sequences["B1"]["qcReason"], "Passed")
+    help_ = {r["label"]: r["help"] for r in result["reasonHelp"]}
+    check("the help says what ANARCI read", "reads the chain as delta"
+          in help_["Alpha or delta unclear"], True)
+
+
+def test_a_second_domain_of_another_receptor_fails_the_read():
+    _result, _pairs, sequences = tcr_run(
+        "TCRAB", [("s", "A1", ""), ("o", "B1", ""), ("a", "C1", "")],
+        {"A": ["s", "o", "a"], "G": [("s", 140), ("o", 60)]})
+    check("a domain after the run's own", sequences["A1"]["qcReason"], "Other receptor")
+    check("an overlapping one is the same domain", sequences["B1"]["qcReason"], "Passed")
+    check("one domain", sequences["C1"]["qcReason"], "Passed")
+
+
+def test_a_broken_merge_does_not_hide_another_receptor():
+    report = [{"id": "m", "plate": "P1", "well": "A1", "chain": "", "source": "merged",
+               "alternatives": [{"id": "f", "source": "forward"}, {"id": "r", "source": "reverse"}]}]
+    _result, _pairs, sequences = tcr_run("IG", report, {"B": ["f"]})
+    check("the forward read tells", sequences["A1"]["qcReason"], "Other receptor")
+    _result, _pairs, sequences = tcr_run("IG", report, {"B": ["x"]})
+    check("nothing numbered", sequences["A1"]["qcReason"], "Annotation failed")
+
+
+def test_a_two_domain_read_is_checked_for_alpha_and_delta():
+    both = {"A": ["x"], "G": [("x", 140)]}
+    result, pairs, _sequences = tcr_run("TCRGD", [("x", "A1", "")], both)
+    check("an alpha domain is no delta",
+          [(a.get("otherReceptor"), a.get("observedChain")) for a in result["annotations"]],
+          [("TRA", None)])
+    check("the well says why", result["wells"][0]["reason"], "Other receptor")
+    check("no pair", len(pairs), 0)
+    result, pairs, _sequences = tcr_run("TCRGD", [("x", "A1", "")], both, {"x": DELTA_FR4})
+    check("a delta domain pairs with its gamma",
+          [a["pairStatus"] for a in result["annotations"]], ["Paired", "Paired"])
+    unclear = dict(DELTA_FR4)
+    unclear.update({127: "Q", 128: "S"})
+    result, _pairs, _sequences = tcr_run("TCRGD", [("x", "A1", "")], both, {"x": unclear})
+    check("only the delta side is unclear",
+          {a["observedChain"]: a.get("classUnclear") for a in result["annotations"]},
+          {"D": True, "G": None})
+
+
+def many_reads_run(receptor, residues, j_gene="TRAJ33", anarci="A"):
+    """One nanopore well with one alpha-side consensus, whose J MiXCR placed on `j_gene`."""
+    work = tempfile.mkdtemp()
+    at = lambda name: os.path.join(work, name)
+    json.dump({"sequences": [
+        {"id": "m0", "plate": "P1", "well": "A1", "chain": "", "source": "consensus",
+         "side": "light", "sideTag": "KL", "sideReads": {"light": 20}, "pairKey": "P1|A1",
+         "candidates": [{"id": "m0_c1", "readSupport": 18, "side": "light", "locus": "TRA",
+                         "length": 390, "meanQuality": 30}]}]}, open(at("report.json"), "w"))
+    write_anarci_typed(at("a.csv"), [("m0_c1|0", "150.0", 0)], anarci, {"m0_c1|0": residues})
+    with open(at("mixcr.tsv"), "w") as handle:
+        header = full_header("descrsR1\ttopChains\tbestVGene\tbestJGene\tbestVHit\tbestJHit\n")
+        # The columns a nanopore set and a T-cell run need on top.
+        handle.write(header.rstrip("\n") + "\tpositionOfCDR3Begin\tpositionOfFR4Begin"
+                     "\tallDHitsWithScore\tallDAlignments\n")
+        handle.write("m0_c1\tTRA\tTRAV29DV5\t%s\tTRAV29DV5*00\t%s*00\n" % (j_gene, j_gene))
+    return run_annotate(work, at("report.json"), [
+        "--amino-acid", "--multi-consensus", "--receptor", receptor, "--mixcr", at("mixcr.tsv"),
+        "--csv_%s" % anarci.lower(), at("a.csv"), "--out_consensuses", at("c.json")])
+
+
+def test_a_nanopore_delta_consensus_on_a_traj_gene_is_no_alpha():
+    result = many_reads_run("TCRAB", DELTA_FR4)
+    called = result["annotations"][0]
+    check("the side fails", (called.get("otherReceptor"), called.get("observedChain")),
+          ("TRD", None))
+    check("the well says why", [w["reason"] for w in result["wells"]], ["Other receptor"])
+    check("it is listed as not productive",
+          [r["productive"] for r in called["consensusList"]], ["no"])
+    result = many_reads_run("TCRAB", {})
+    check("an alpha consensus is called", result["annotations"][0]["observedChain"], "A")
+    check("without the reason", "Other receptor" in result["annotations"][0]["callReasons"], False)
+
+
+def test_an_unclear_nanopore_chain_gets_the_warning():
+    unclear = dict(DELTA_FR4)
+    unclear.update({127: "Q", 128: "S"})
+    result = many_reads_run("TCRAB", unclear, "-", anarci="D")
+    check("flagged", result["annotations"][0].get("classUnclear"), True)
+    check("the help explains it", "Alpha or delta unclear"
+          in [h["label"] for h in result["reasonHelp"]], True)
+
+
+def test_greek_letters_name_isotypes_in_an_antibody_run():
+    _result, pairs, sequences = tcr_run(
+        "IG", [("h", "A1", "gamma"), ("k", "A1", "kappa")], {"H": ["h"], "KL": ["k"]})
+    check("the heavy chain agrees with its name", sequences["A1gamma"]["qcReason"], "Passed")
+    check("the two pair", len(pairs), 1)
+    _result, _pairs, sequences = tcr_run(
+        "TCRGD", [("d", "A1", "gamma"), ("g", "B1", "gamma")], {"D": ["d"], "G": ["g"]},
+        {"d": DELTA_FR4})
+    check("in a T-cell run they name chains",
+          (sequences["A1gamma"]["qcReason"], sequences["B1gamma"]["qcReason"]),
+          ("Chain label disagrees", "Passed"))
+
+
+def test_a_many_reads_well_of_another_receptor_says_so():
+    from annotate import sequence_reason
+    check("the reason goes on", sequence_reason(
+        {"callReasons": ["Other receptor"]}, {"source": "none"}), "Other receptor")
+
+
+def test_the_help_uses_the_receptor_s_words():
+    from annotate import reason_help
+    help_ = {r["label"]: r["help"] for r in reason_help(True, receptor="TCRGD")}
+    check("pair", help_["Missing chain"], "Only one chain of a paired T-cell receptor was found.")
+    check("sides", any("delta or gamma chain's reads" in h for h in help_.values()), True)
 
 
 for name, fn in sorted(globals().items()):

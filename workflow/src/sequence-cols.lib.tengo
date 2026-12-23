@@ -1,4 +1,5 @@
 help := import(":result-help")
+receptors := import(":receptors")
 
 // The p-column shape of the sequence table: one axis, one column per field.
 
@@ -87,6 +88,7 @@ settings := func(properties, ...opts) {
 	aminoAcid := len(opts) > 1 ? opts[1] : false
 	// A many-reads set (nanopore) builds each sequence from a consensus of many reads.
 	manyReads := len(opts) > 2 ? opts[2] : false
+	receptor := receptors.of(len(opts) > 3 ? opts[3] : undefined)
 	columns := [
 		col("plate", "String", "Plate"),
 		col("well", "String", nameId ? "Sequence ID" : "Well"),
@@ -161,6 +163,15 @@ settings := func(properties, ...opts) {
 	if !aminoAcid {
 		for f in FEATURES {
 			columns = append(columns, col("nt_" + f, "String", f + " nt"))
+		}
+	}
+
+	if receptor.id != receptors.DEFAULT {
+		for c in columns {
+			description := help.SEQUENCE_TCR[c.column]
+			if !is_undefined(description) {
+				c.spec.annotations["pl7.app/description"] = description(receptor)
+			}
 		}
 	}
 

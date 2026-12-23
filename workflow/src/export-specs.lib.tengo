@@ -10,13 +10,21 @@ maps := import("@platforma-sdk/workflow-tengo:maps")
 pSpec := import("@platforma-sdk/workflow-tengo:pframes.spec")
 strings := import("@platforma-sdk/workflow-tengo:strings")
 json := import("json")
+receptors := import(":receptors")
 
-CHAINS := ["IGHeavy", "IGLight"]
-CHAIN_OF := { heavy: "IGHeavy", light: "IGLight" }
-SIDE := { IGHeavy: "heavy", IGLight: "light" }
-LABEL := { IGHeavy: "Heavy", IGLight: "Light" }
-PAIRED_DOMAIN := { IGHeavy: "A", IGLight: "B" }
-RECEPTOR := "IG"
+SIDES := ["heavy", "light"]
+// By chain id, for every receptor. The chain with a D gene is "A", as mixcr-clonotyping
+// has it.
+SIDE := {}
+LABEL := {}
+PAIRED_DOMAIN := {}
+for _, r in receptors.RECEPTORS {
+	for side, chain in r.chains {
+		SIDE[chain] = side
+		LABEL[chain] = r.titles[side]
+		PAIRED_DOMAIN[chain] = side == "heavy" ? "A" : "B"
+	}
+}
 
 FEATURES := ["VDJRegion", "FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
 ALPHABETS := { aa: "aminoacid", nt: "nucleotide" }
@@ -99,6 +107,7 @@ keyAxis := func(blockId, ...opts) {
 	if len(opts) > 1 && !is_undefined(opts[1]) && opts[1] != "" {
 		pairing = opts[1]
 	}
+	receptor := receptors.of(len(opts) > 2 ? opts[2] : undefined)
 	return {
 		column: "variantKey",
 		naRegex: "",
@@ -111,12 +120,12 @@ keyAxis := func(blockId, ...opts) {
 				// The key hashes the VDJRegion of both chains, on the set's own alphabet.
 				"pl7.app/alphabet": aminoAcid ? "aminoacid" : "nucleotide",
 				"pl7.app/identitySource": "derived",
-				"pl7.app/vdj/receptor": RECEPTOR,
+				"pl7.app/vdj/receptor": receptor.id,
 				"pl7.app/vdj/resolution": "receptor",
 				"pl7.app/vdj/pairing": pairing,
-				// The key always hashes a heavy and a light slot (one may be empty),
-				// so the axis is a Heavy+Light receptor key whatever sides a run holds.
-				"pl7.app/vdj/receptorChains": "Heavy+Light",
+				// The key always hashes both chains' slots (one may be empty), so the axis
+				// names both chains whatever sides a run holds.
+				"pl7.app/vdj/receptorChains": receptor.titles.heavy + "+" + receptor.titles.light,
 				"pl7.app/vdj/identityComponents": "VDJRegion~;VDJRegion~",
 				// Kept until consumers read the keys above: clonotype-space, cdr3-spectratype
 				// and vj-gene-usage tell an antibody variantKey axis apart by this key.
@@ -234,12 +243,13 @@ geneColumns := func(chains) {
 // The germline columns MiXCR adds, per side: the constant region's class, whether
 // the chain is productive, and the somatic hypermutation of V and J. Named as
 // mixcr-clonotyping names them. Isotype is a heavy-chain property (IgG/IgM/...), so it
-// is emitted only for the heavy side; a light chain's class is its C gene (kappa/lambda).
-germlineColumns := func(chains) {
+// is emitted only for the heavy side; a light chain's class is its C gene (kappa/lambda),
+// and a T-cell chain has none.
+germlineColumns := func(chains, hasIsotype) {
 	columns := []
 	priority := 44500
 	for chain in chains {
-		if SIDE[chain] == "heavy" {
+		if SIDE[chain] == "heavy" && hasIsotype {
 			columns = append(columns, {
 				column: SIDE[chain] + "_isotype",
 				allowNA: true,
@@ -656,7 +666,7 @@ subRegionColumns := func(chains, subRegions) {
 	priority := 44300
 	for chain in chains {
 		for sub in subRegions {
-			if CHAIN_OF[sub.side] != chain {
+			if sub.side != SIDE[chain] {
 				continue
 			}
 			for short, alphabet in ALPHABETS {
@@ -688,9 +698,10 @@ subRegionColumns := func(chains, subRegions) {
 // the profiler's shape with the clone as the variant.
 stateMatrixSettings := func(blockId, ...opts) {
 	pairing := len(opts) > 0 ? opts[0] : undefined
+	receptor := len(opts) > 1 ? opts[1] : undefined
 	return {
 		axes: [
-			keyAxis(blockId, false, pairing),
+			keyAxis(blockId, false, pairing, receptor),
 			{
 				column: "parentId",
 				naRegex: "",
@@ -749,12 +760,10 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	withParent := len(opts) > 3 && opts[3] == true
 	subRegions := len(opts) > 4 && !is_undefined(opts[4]) ? opts[4] : []
 	manyReads := len(opts) > 5 && opts[5] == true
-	chains := CHAINS
-	if !is_undefined(sides) {
-		chains = []
-		for side in sides {
-			chains = append(chains, CHAIN_OF[side])
-		}
+	receptor := receptors.of(len(opts) > 6 ? opts[6] : undefined)
+	chains := []
+	for side in is_undefined(sides) ? SIDES : sides {
+		chains = append(chains, receptor.chains[side])
 	}
 	columns := [cloneIdColumn(), wellsColumn(nameId), pairingColumn()]
 	columns = addAll(columns, sequenceColumns(scheme, chains, aminoAcid))
@@ -762,7 +771,7 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	// does not run for an amino-acid set: no nucleotide, no germline (R31).
 	if !aminoAcid {
 		columns = addAll(columns, geneColumns(chains))
-		columns = addAll(columns, germlineColumns(chains))
+		columns = addAll(columns, germlineColumns(chains, receptor.hasIsotype))
 	}
 	columns = addAll(columns, lengthColumns(chains, aminoAcid))
 	if !aminoAcid {
@@ -776,7 +785,7 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	}
 	columns = addAll(columns, propertyColumns(properties))
 	return {
-		axes: [keyAxis(blockId, aminoAcid, pairing)],
+		axes: [keyAxis(blockId, aminoAcid, pairing, receptor.id)],
 		columns: columns,
 		storageFormat: "Parquet",
 		partitionKeyLength: 0
@@ -790,8 +799,9 @@ abundanceSettings := func(blockId, ...opts) {
 	nameId := len(opts) > 0 && opts[0] == true
 	aminoAcid := len(opts) > 1 && opts[1] == true
 	pairing := len(opts) > 2 ? opts[2] : undefined
+	receptor := len(opts) > 3 ? opts[3] : undefined
 	return {
-		axes: [sampleAxis(blockId, nameId), keyAxis(blockId, aminoAcid, pairing)],
+		axes: [sampleAxis(blockId, nameId), keyAxis(blockId, aminoAcid, pairing, receptor)],
 		columns: [abundanceColumn(nameId)],
 		storageFormat: "Parquet",
 		partitionKeyLength: 1
@@ -819,13 +829,14 @@ datasetTrace := func(blockId, label) {
 traceFileColumn := func(blockId, side, ...opts) {
 	aminoAcid := len(opts) > 0 && opts[0] == true
 	pairing := len(opts) > 1 ? opts[1] : undefined
-	chain := side == "heavy" ? "IGHeavy" : "IGLight"
+	receptor := receptors.of(len(opts) > 2 ? opts[2] : undefined)
+	chain := receptor.chains[side]
 	return {
 		kind: "PColumn",
 		name: "pl7.app/vdj/sequence/traceFile",
 		valueType: "File",
 		domain: maps.merge({ "pl7.app/fileExtension": "ab1" }, chainDomain(chain)),
-		axesSpec: [keyAxis(blockId, aminoAcid, pairing).spec],
+		axesSpec: [keyAxis(blockId, aminoAcid, pairing, receptor.id).spec],
 		annotations: {
 			"pl7.app/label": LABEL[chain] + " Trace File",
 			"pl7.app/hideDataFromUi": "true"

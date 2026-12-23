@@ -5,10 +5,12 @@ import type {
   ConsensusEntry,
   SequenceConsensuses,
 } from "@platforma-open/milaboratories.clone-annotation.model";
+import { RECEPTOR_WORDS } from "@platforma-open/milaboratories.clone-annotation.model";
 import { AgGridTheme, PlSlideModal } from "@platforma-sdk/ui-vue";
 import type { ColDef } from "ag-grid-enterprise";
 import { AgGridVue } from "ag-grid-vue3";
 import { computed } from "vue";
+import { useApp } from "./app";
 
 const open = defineModel<boolean>({ required: true });
 const props = defineProps<{ title: string; entries: SequenceConsensuses[] }>();
@@ -19,16 +21,18 @@ type Row = Omit<ConsensusEntry, "alsoCalledIn" | "alsoPresentIn"> & {
   alsoPresentIn: string;
 };
 
-const SIDES = [
-  { side: "heavy", label: "Heavy" },
-  { side: "light", label: "Light" },
-] as const;
+const app = useApp();
+const receptor = computed(() => app.model.outputs.annotation?.receptor ?? "IG");
+const words = computed(() => RECEPTOR_WORDS[receptor.value]);
+
+const SIDES = ["heavy", "light"] as const;
 
 // Listed entries grouped by side. A side's own call is Main; an entry of the other chain
 // (a stray chain in the files) is Other. The side the file name gives says so.
 function sidesOf(entries: SequenceConsensuses[]) {
   const named = new Set(entries.map((e) => e.namedSide).filter(Boolean));
-  return SIDES.map(({ side, label: name }) => {
+  return SIDES.map((side) => {
+    const name = words.value[side];
     const label = named.has(side) ? `${name} (named)` : name;
     const rows: Row[] = [];
     const reasons: string[] = [];
@@ -77,7 +81,7 @@ const sections = computed(() => {
 
 // Every column flexes from its minimum, so the table fits the panel; headers wrap rather
 // than cut.
-const columnDefs: ColDef<Row>[] = [
+const columnDefs = computed((): ColDef<Row>[] => [
   { headerName: "Consensus Type", field: "type", flex: 1, minWidth: 100 },
   { headerName: "Chain", field: "chain", flex: 1, minWidth: 70 },
   { headerName: "V Gene", field: "vGene", flex: 1.5, minWidth: 105 },
@@ -98,7 +102,8 @@ const columnDefs: ColDef<Row>[] = [
     minWidth: 75,
     type: "numericColumn",
     headerTooltip:
-      "The entry's reads out of the counted reads of its heavy or light chain (kappa and lambda together)",
+      `The entry's reads out of the counted reads of its ${words.value.heavy.toLowerCase()} or ${words.value.light.toLowerCase()} chain` +
+      (receptor.value === "IG" ? " (kappa and lambda together)" : ""),
     valueFormatter: (p) =>
       p.value === null || p.value === undefined ? "" : `${Math.round(p.value * 100)}%`,
   },
@@ -126,7 +131,7 @@ const columnDefs: ColDef<Row>[] = [
     minWidth: 100,
     headerTooltip: "Other wells that list the same clone without calling it",
   },
-];
+]);
 </script>
 
 <template>
