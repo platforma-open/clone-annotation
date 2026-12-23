@@ -38,6 +38,8 @@ from regions import (
     junction,
     position_columns,
 )
+from receptors import (IG, RECEPTORS, alpha_or_delta, contradicted_class, declared_class,
+                       gene_locus, keep_own_d, split_buckets)
 
 COMPLEMENT = str.maketrans("ACGTNacgtn", "TGCANtgcan")
 
@@ -85,16 +87,23 @@ FEW_READS = "Few reads in main consensus"
 OTHER_CHAIN = "Other chain in file"
 NAMED_ABSENT = "Named chain not found"
 NAMED_MINORITY = "Named chain in minority"
+# A sequence of a receptor the run is not set to, for example a T-cell chain in an
+# antibody run.
+OTHER_RECEPTOR = "Other receptor"
+# ANARCI calls the chain the run's other alpha/delta class, and nothing else tells which.
+CLASS_UNCLEAR = "Alpha or delta unclear"
 # A many-reads file is called for the chain it holds instead of its named one only in a
 # swap, so its label mismatch says so; a Sanger read keeps the plain label.
 CHAIN_SWAPPED = "Chain label disagrees (swapped)"
 
 # In priority order. A well takes the first reason any of its chains has.
-FAILED_REASONS = ["Low read quality", NO_CONSENSUS, NAMED_ABSENT, "Annotation failed",
+FAILED_REASONS = ["Low read quality", NO_CONSENSUS, NAMED_ABSENT, OTHER_RECEPTOR,
+                  "Annotation failed",
                   "Incomplete domain",
                   "Non productive", FRAMESHIFT, STOP_CODON, COMPETING, LOW_SHARE, FEW_READS,
                   "Missing chain"]
-WARNING_REASONS = ["Mixed sequence", "Chain label disagrees", CHAIN_SWAPPED, "Ambiguous pairing",
+WARNING_REASONS = ["Mixed sequence", CLASS_UNCLEAR, "Chain label disagrees", CHAIN_SWAPPED,
+                   "Ambiguous pairing",
                    OTHER_CHAIN, NAMED_MINORITY]
 
 # Which reasons a form can give: the calling stage's only for many-reads sets, which in
@@ -120,7 +129,6 @@ REASON_HELP = {
     "Incomplete domain": "The variable domain stops before CDR3 or FR4, usually because the read "
                          "ended early.",
     "Non productive": "The variable domain has a stop codon.",
-    "Missing chain": "Only one chain of a paired antibody was found.",
     "Mixed sequence": "More than %d double peaks in CDR3, or more than %d across the whole "
                       "domain. Usually two templates in one well." % (MIXED_LIMIT, DOMAIN_MIXED_LIMIT),
     "Chain label disagrees": "The file name says one chain, and the sequence reads as another.",
@@ -163,12 +171,18 @@ def _percent(share):
     return "half" if share == 0.5 else "%g %%" % (100 * share)
 
 
-def reason_help(many_reads=False, settings=None, chains_declared=False):
+def reason_help(many_reads=False, settings=None, chains_declared=False, receptor=IG):
     """The reasons the set's form can give, in priority order, with their verdict and
     what each means. A many-reads set without chain names leaves out the reasons that
     need them."""
     settings = settings or CallSettings()
+    run = RECEPTORS[receptor]
     texts = dict(REASON_HELP)
+    texts["Missing chain"] = "Only one chain of a paired %s was found." % run.molecule
+    texts[OTHER_RECEPTOR] = ("The sequence is a chain of another receptor. This run is set to %s. "
+                             "To annotate the sequence, change Receptor in Settings." % run.label)
+    texts[CLASS_UNCLEAR] = ("ANARCI reads the chain as %s, and its J gene, C gene and FR4 are "
+                            "missing or too short to check." % run.confused)
     texts[OTHER_CHAIN] = ("A file named for one chain holds a consensus of the other chain with at "
                           "least %s of the called chain's reads, and it is not the main consensus of "
                           "the well's other file. Possibly contamination."
@@ -176,14 +190,16 @@ def reason_help(many_reads=False, settings=None, chains_declared=False):
     texts[COMPETING] = ("A second productive consensus has at least %s of the main one's reads, "
                         "so the main one can't be chosen. Usually two templates in one well."
                         % _percent(settings.max_ratio))
-    texts[LOW_SHARE] = ("The main consensus holds less than %s of its heavy or light chain's reads. The rest are "
+    texts[LOW_SHARE] = ("The main consensus holds less than %s of its %s chain's reads. The rest are "
                         "in other consensuses, often artefacts, or in groups too small to build "
-                        "one." % _percent(settings.min_share))
+                        "one." % (_percent(settings.min_share), run.sides()))
     texts[FEW_READS] = "The main consensus is built from fewer than %d reads." % settings.min_reads
     leave = (NOT_MANY_READS | ({FEW_READS} if settings.min_reads <= settings.consensus_min_reads
                                 else set())
              | (set() if chains_declared else CHAIN_NAME_ONLY)
              if many_reads else MANY_READS_ONLY)
+    if many_reads or not run.alias:
+        leave = leave | {CLASS_UNCLEAR}
     return ([{"label": r, "verdict": FAILED, "help": texts[r]} for r in FAILED_REASONS
              if r not in leave]
             + [{"label": r, "verdict": WARNING, "help": texts[r]} for r in WARNING_REASONS
@@ -203,6 +219,7 @@ DECLARED_CLASS = {
     "lambda": "KL", "vl": "KL", "vk": "KL", "lc": "KL", "kc": "KL",
     "tra": "A", "alpha": "A", "trb": "B", "beta": "B",
     "trg": "G", "gamma": "G", "trd": "D", "delta": "D",
+    "tcra": "A", "tcrb": "B", "tcrg": "G", "tcrd": "D",
 }
 
 # ANARCI numbers kappa and lambda in one light class, but still calls which each is.
@@ -238,12 +255,20 @@ NO_SEQUENCE = "No sequence"
 SCFV_ID_SEP = "::"
 
 
+def named_class(entry):
+    """The chain class the file name gives, "" where it gives none this can read.
+    base_entry sets it by the run's receptor."""
+    if "declaredClass" in entry:
+        return entry["declaredClass"]
+    return DECLARED_CLASS.get(entry["declaredChain"].strip().lower(), "")
+
+
 def chain_class(entry):
     """What the sequence is, preferring what ANARCI saw over what the name said."""
     observed = entry.get("observedChain")
     if observed:
         return observed
-    return DECLARED_CLASS.get(entry["declaredChain"].strip().lower(), "")
+    return named_class(entry)
 
 
 def pairing_applies(annotations, declared, by_side=False, min_well_share=0.1):
@@ -271,9 +296,9 @@ def pairing_applies(annotations, declared, by_side=False, min_well_share=0.1):
         return all(len(where) >= need for where in found.values())
     # Counted by class, so a heavy-only plate labelled IgG1 and IgG2 is still
     # one chain. A word with no class counts as its own.
-    labels = {e["declaredChain"].strip().lower() for e in annotations}
+    labels = {named_class(e) or e["declaredChain"].strip().lower() for e in annotations}
     labels.discard("")
-    return declared and len({DECLARED_CLASS.get(label, label) for label in labels}) >= 2
+    return declared and len(labels) >= 2
 
 
 def mark_stray_sides(annotations, min_well_share=0.1):
@@ -391,7 +416,7 @@ def check_labels(annotations):
     for entry in annotations:
         if entry.get("construct") or NAMED_ABSENT in (entry.get("callReasons") or ()):
             continue
-        declared_as = DECLARED_CLASS.get(entry["declaredChain"].strip().lower(), "")
+        declared_as = named_class(entry)
         observed = entry.get("observedChain", "")
         if declared_as and observed and declared_as != observed:
             entry["chainMismatch"] = True
@@ -895,9 +920,15 @@ def require_columns(header, needed, what):
                  % (what, ", ".join(missing), " ".join(header)))
 
 
-def read_mixcr(path, many_reads=False):
+# Every D hit and its alignment, best first, which the main pass exports for T-cell runs
+# (see receptors.keep_own_d).
+ALL_D_FIELDS = {"allDHits": "allDHitsWithScore", "allDAlignments": "allDAlignments"}
+
+
+def read_mixcr(path, many_reads=False, all_d=False):
     """Per read id, the MIXCR_FIELDS of the main pass (the many-reads ones only for a
-    many-reads set). A header without one of them stops the run."""
+    many-reads set), and with `all_d` every D hit. A header without one of them stops
+    the run."""
     if path is None or not pathlib.Path(path).exists():
         return {}
     with open(path, newline="") as handle:
@@ -906,11 +937,13 @@ def read_mixcr(path, many_reads=False):
         return {}
     header = rows[0]
     require_columns(header, [column for name, column in MIXCR_FIELDS.items()
-                             if many_reads or name not in MANY_READS_MIXCR_FIELDS],
+                             if many_reads or name not in MANY_READS_MIXCR_FIELDS]
+                    + (list(ALL_D_FIELDS.values()) if all_d else []),
                     "alignment")
     if len(rows) < 2:
         return {}
-    where = {name: header.index(column) for name, column in MIXCR_FIELDS.items()
+    where = {name: header.index(column)
+             for name, column in {**MIXCR_FIELDS, **(ALL_D_FIELDS if all_d else {})}.items()
              if column in header}
 
     # The segments markup and the window nucleotides it is measured on, matched by
@@ -1059,12 +1092,7 @@ def frame_flag_counts(full, main_hit, offset, settings):
 
 def constant_side(record):
     """The side a constant call belongs to, by its C gene's locus, or None."""
-    gene = record.get("cGene", "").upper()
-    if gene.startswith("IGH"):
-        return "heavy"
-    if gene.startswith(("IGK", "IGL")):
-        return "light"
-    return None
+    return SIDES.get(LOCUS_CLASS.get(gene_locus(record.get("cGene", ""))))
 
 
 def translate(nucleotide):
@@ -1183,6 +1211,14 @@ def domain_score(candidate_id, by_bucket, scheme):
     return domain_complete({"aa": amino}), sum(len(v) for v in amino.values())
 
 
+def domain_fr4(pick, scheme):
+    """FR4 of a picked domain, as amino acids."""
+    bucket, _frame, (labels, residues, _, start, _), _score = pick
+    amino, _ = build_regions(labels, residues, REGION_RANGES[scheme][BUCKET_TABLE[bucket]],
+                             None, start)
+    return amino.get("FR4", "")
+
+
 def _domain_extent(numbering, scheme, bucket):
     """Where a numbered domain ends in the protein, and whether it is whole.
 
@@ -1193,6 +1229,22 @@ def _domain_extent(numbering, scheme, bucket):
     amino, _ = build_regions(
         labels, residues, REGION_RANGES[scheme][BUCKET_TABLE[bucket]], None, start)
     return start + len(amino.get(WHOLE, "")), domain_complete({"aa": amino})
+
+
+def other_domain(seq_id, pick, other_buckets, scheme):
+    """The class of a second whole domain in the picked one's reading frame that belongs
+    to another receptor, or None. Such a read is one molecule of that receptor, for
+    example a single-chain gamma/delta construct in an alpha/beta run."""
+    bucket, frame, numbering, _score = pick
+    end, _whole = _domain_extent(numbering, scheme, bucket)
+    for other, by_record in other_buckets.items():
+        found = by_record.get("%s|%d" % (seq_id, frame))
+        if found is None:
+            continue
+        other_end, whole = _domain_extent(found, scheme, other)
+        if whole and (end <= found[3] or other_end <= numbering[3]):
+            return other
+    return None
 
 
 def scfv_split(seq_id, by_bucket, scheme):
@@ -1428,7 +1480,7 @@ def sequence_reason(entry, sequence):
     if sequence.get("source") == "none":
         return (entry.get("callReasons") or ["Low read quality"])[0]
     if not entry.get("observedChain"):
-        return "Annotation failed"
+        return OTHER_RECEPTOR if entry.get("otherReceptor") else "Annotation failed"
     failed, warning = chain_reasons(entry)
     reasons = ([r for r in FAILED_REASONS if r in failed]
                + [r for r in WARNING_REASONS if r in warning])
@@ -1993,6 +2045,8 @@ def chain_reasons(entry):
     if ((entry.get("mixedPositions") or 0) > MIXED_LIMIT
             or (entry.get("mixedPositionsDomain") or 0) > DOMAIN_MIXED_LIMIT):
         warning.add("Mixed sequence")
+    if entry.get("classUnclear"):
+        warning.add(CLASS_UNCLEAR)
     if entry.get("chainMismatch"):
         warning.add(CHAIN_SWAPPED if entry.get("consensusList") is not None
                     else "Chain label disagrees")
@@ -2033,10 +2087,9 @@ def well_verdicts(annotations, sequences):
             for entry in read:
                 if entry.get("observedChain"):
                     continue
-                side = SIDES.get(DECLARED_CLASS.get(entry["declaredChain"].strip().lower(), ""), "")
+                side = SIDES.get(named_class(entry), "")
                 if not (side and chain_passed(members, side)):
-                    failed.add("Annotation failed")
-                    break
+                    failed.add(OTHER_RECEPTOR if entry.get("otherReceptor") else "Annotation failed")
         for entry in described:
             f, c = chain_reasons(entry)
             failed |= f
@@ -2358,14 +2411,17 @@ def main(argv=None):
                    help="The references' named sub-regions, as JSON [{side, name}]")
     p.add_argument("--out_parent_state_tsv", required=False,
                    help="The aa state matrix keyed by clone")
+    p.add_argument("--receptor", choices=sorted(RECEPTORS), default=IG,
+                   help="The receptor the set holds; a chain of another one fails")
     for bucket in BUCKETS:
         p.add_argument("--csv_%s" % bucket.lower(), required=False)
     args = p.parse_args(argv)
 
     trace_report = json.loads(pathlib.Path(args.report).read_text())
     sequences = trace_report["sequences"]
-    by_bucket = {b: read_anarci(getattr(args, "csv_%s" % b.lower())) for b in BUCKETS}
-    aligned = read_mixcr(args.mixcr, args.multi_consensus)
+    by_bucket, other_buckets = split_buckets(
+        {b: read_anarci(getattr(args, "csv_%s" % b.lower())) for b in BUCKETS}, args.receptor)
+    aligned = read_mixcr(args.mixcr, args.multi_consensus, all_d=args.receptor != IG)
     constant = read_constant(args.constant)
     frame_flags = (read_constant(args.constant, _FRAME_FIELDS, keep_empty=True)
                    if args.multi_consensus else {})
@@ -2469,6 +2525,10 @@ def main(argv=None):
         """One domain's germline track, from the MiXCR alignment filed under `chosen`.
         The constant call is filed under `chosen` too, unless `constant_hit` is given."""
         hit = aligned.get(chosen)
+        if hit is not None and args.receptor != IG:
+            chain = entry.get("observedChain") or LOCUS_CLASS.get(gene_locus(hit.get("jGene")), "")
+            # Kept for the AIRR export too, which reads the same record.
+            hit = aligned[chosen] = keep_own_d(hit, chain)
         if hit is not None:
             # MiXCR writes "-" where it found no hit. An absent gene is absent,
             # not a gene called "-". The same copy carries the germline gene
@@ -2544,6 +2604,7 @@ def main(argv=None):
             "plate": sequence["plate"],
             "well": sequence["well"],
             "declaredChain": sequence["chain"],
+            "declaredClass": declared_class(sequence["chain"], DECLARED_CLASS, args.receptor),
             "pairKey": sequence.get("pairKey", ""),
             # A many-reads well with no chain in its file names holds a heavy and a
             # light sequence; the side keeps their sequence keys apart.
@@ -2597,7 +2658,8 @@ def main(argv=None):
         if not candidates:
             entry = base_entry(sequence, sequence["id"])
             entry["status"] = STATUS_FAILED
-            entry["callReasons"] = [NO_CONSENSUS]
+            entry["callReasons"] = [OTHER_RECEPTOR if sequence.get("otherReceptor")
+                                    else NO_CONSENSUS]
             sequence["consensuses"] = 0
             return entry
         entries = merge_candidates([annotate_candidate(sequence, c) for c in candidates])
@@ -2613,7 +2675,7 @@ def main(argv=None):
         if sequence.get("namedMinority"):
             entry["namedMinority"] = True
         # The side the file name gives, so the side panel can mark it.
-        named = SIDES.get(DECLARED_CLASS.get(sequence["chain"].strip().lower(), ""))
+        named = SIDES.get(named_class(entry))
         if named:
             entry["namedSide"] = named
         total = side_reads.get(side, 0)
@@ -2657,7 +2719,30 @@ def main(argv=None):
                 annotations.append(entry)
         else:
             entry = base_entry(sequence, chosen)
+            # Another receptor's chain: ANARCI numbers it, or a second domain of the
+            # read, as one, or the evidence for alpha or delta says so. It keeps its genes
+            # but is no chain of the run.
             if picks:
+                evidence = {
+                    "j_gene": (aligned.get(chosen) or {}).get("jGene"),
+                    "c_gene": (constant.get(chosen) or {}).get("cGene"),
+                    "fr4": domain_fr4(picks[0], args.scheme),
+                }
+                stray = (contradicted_class(picks[0][0], args.receptor, **evidence)
+                         or other_domain(chosen, picks[0], other_buckets, args.scheme))
+                own_call = picks[0][2][4]
+                if (not stray and own_call in RECEPTORS[args.receptor].alias
+                        and alpha_or_delta(**evidence) is None):
+                    entry["classUnclear"] = True
+            else:
+                # The merge can be broken where one of its reads is not.
+                ids = [sequence["id"]] + [a["id"] for a in sequence.get("alternatives", [])]
+                stray = next((found[0] for found in
+                              (pick_frame(i, other_buckets) for i in ids) if found), None)
+            if stray:
+                entry["status"] = STATUS_FAILED
+                entry["otherReceptor"] = CLASS_NAME[stray]
+            elif picks:
                 fill_domain(entry, picks[0], nucleotide, sequence)
             else:
                 entry["status"] = STATUS_FAILED
@@ -2777,7 +2862,9 @@ def main(argv=None):
         "collapse": collapse,
         "wells": verdicts,
         "total": total,
-        "reasonHelp": reason_help(args.multi_consensus, settings, args.chains_declared),
+        "receptor": args.receptor,
+        "reasonHelp": reason_help(args.multi_consensus, settings, args.chains_declared,
+                                  args.receptor),
     }
     pathlib.Path(args.out).write_text(
         json.dumps({**summary, "annotations": annotations}, indent=2)

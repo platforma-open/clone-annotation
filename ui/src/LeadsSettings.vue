@@ -7,6 +7,7 @@ import type {
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   cleanLeadSequence,
+  isTcr,
   LEAD_FORM_OPTIONS,
   leadIssue,
   leadParts,
@@ -35,6 +36,7 @@ const app = useApp();
 // covers the moment before the migrated data arrives.
 const leads = computed<Lead[]>(() => app.model.data.leads ?? []);
 const aminoAcid = computed(() => app.model.data.form === "fastaAa");
+const tcr = computed(() => isTcr(app.model.data.receptor));
 
 // Open when there is something to show, so a set with references does not hide it, and a
 // set without one does not take up the panel. Read on every render, not once: a saved
@@ -122,7 +124,11 @@ function sequenceLabel(label: string, required: boolean) {
 
 <template>
   <PlAccordionSection v-model="sectionOpen" label="References">
-    <PlAlert v-if="aminoAcid" type="info" :icon="true">
+    <PlAlert v-if="tcr" type="info" :icon="true">
+      References are antibody sequences, so a T-cell receptor set is annotated against germline
+      only.
+    </PlAlert>
+    <PlAlert v-else-if="aminoAcid" type="info" :icon="true">
       Reference comparison needs nucleotide sequences, so an amino-acid set is annotated against
       germline only.
     </PlAlert>

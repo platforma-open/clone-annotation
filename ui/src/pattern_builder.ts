@@ -1,4 +1,4 @@
-import type { PathPattern } from "@platforma-open/milaboratories.clone-annotation.model";
+import type { PathPattern, Receptor } from "@platforma-open/milaboratories.clone-annotation.model";
 import { fieldAccepts } from "@platforma-open/milaboratories.clone-annotation.model";
 
 export type Role = "text" | "plate" | "well" | "name" | "chain" | "direction" | "tag" | "skip";
@@ -116,7 +116,13 @@ function isExtension(example: string, p: Piece): boolean {
  * example's text. Separators and the extension stay. Inside an optional part,
  * skipped text is written as it is, since the part has no meaning without it.
  */
-function pieceText(example: string, p: Piece, notes: string[], literal = false): string {
+function pieceText(
+  example: string,
+  p: Piece,
+  notes: string[],
+  receptor: Receptor | undefined,
+  literal = false,
+): string {
   const value = example.slice(p.from, p.to);
   if (p.section !== undefined) return `[${p.section}]`;
   if (literal && (p.role === "text" || p.role === "skip")) return literalOrSkip(value);
@@ -133,7 +139,7 @@ function pieceText(example: string, p: Piece, notes: string[], literal = false):
     case "plate":
       return "{{Plate}}";
     case "chain":
-      if (fieldAccepts("chain", value)) return "{{Chain}}";
+      if (fieldAccepts("chain", value, receptor)) return "{{Chain}}";
       notes.push(
         `"${value}" is not a usual chain name, so the pattern lists it. Add the other codes to the list in the pattern, like {{Chain:${value}|…}}.`,
       );
@@ -149,10 +155,10 @@ function pieceText(example: string, p: Piece, notes: string[], literal = false):
   }
 }
 
-export function toPattern(example: string, pieces: Piece[]): Built {
+export function toPattern(example: string, pieces: Piece[], receptor?: Receptor): Built {
   const notes: string[] = [];
   const pattern = pieces
-    .map((p) => pieceText(example, p, notes))
+    .map((p) => pieceText(example, p, notes, receptor))
     .join("")
     .replace(/(?:\{\{\*\}\})+/g, "{{*}}");
   return { pattern, notes };
@@ -252,7 +258,7 @@ export function makeOptional(example: string, pieces: Piece[], i: number): Piece
   else if (separatorAt(example, pieces, i + 1)) last = i + 1;
   const inner = pieces
     .slice(first, last + 1)
-    .map((q) => pieceText(example, q, [], true))
+    .map((q) => pieceText(example, q, [], undefined, true))
     .join("");
   const part: Piece = {
     from: pieces[first]!.from,

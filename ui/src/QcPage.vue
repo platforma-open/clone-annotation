@@ -5,6 +5,7 @@ import type { QcTab } from "@platforma-open/milaboratories.clone-annotation.mode
 import {
   defaultQualityThreshold,
   isManyReadsForm,
+  RECEPTOR_WORDS,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   PlBlockPage,
@@ -24,7 +25,9 @@ const app = useApp();
 // A name-keyed set (a header with a name and no well) has no plate geometry, so
 // the plate map is dropped and the page labels its rows "Name".
 const identityIsName = computed(
-  () => compilePattern(app.model.data.namePattern ?? "").pattern?.identityIsName ?? false,
+  () =>
+    compilePattern(app.model.data.namePattern ?? "", app.model.data.receptor).pattern
+      ?.identityIsName ?? false,
 );
 const idWord = computed(() => (identityIsName.value ? "Sequence" : "Well"));
 
@@ -84,6 +87,9 @@ function percent(share: number): string {
   return `${Math.round(share * 100)}%`;
 }
 
+// The words of the receptor the shown results were run for.
+const words = computed(() => RECEPTOR_WORDS[app.model.outputs.annotation?.receptor ?? "IG"]);
+
 const sides = computed(() => app.model.outputs.annotation?.sides ?? ["heavy", "light"]);
 
 const stats = computed(() => {
@@ -99,10 +105,10 @@ const stats = computed(() => {
     { label: "Passed", value: `${t.passed} (${percent(t.passedShare)})` },
     // Only the sides the set has sequences for, as in the plate table.
     ...(sides.value.includes("heavy")
-      ? [{ label: "Heavy passed", value: String(t.heavyPassed) }]
+      ? [{ label: `${words.value.heavy} passed`, value: String(t.heavyPassed) }]
       : []),
     ...(sides.value.includes("light")
-      ? [{ label: "Light passed", value: String(t.lightPassed) }]
+      ? [{ label: `${words.value.light} passed`, value: String(t.lightPassed) }]
       : []),
     { label: "Warning", value: String(t.warning) },
     { label: "Failed", value: String(t.failed) },
@@ -124,7 +130,7 @@ const stats = computed(() => {
           { label: "Merged", value: percent(t.mergedShare) },
         ]),
     { label: "Main problem", value: t.mainProblem || "None" },
-    { label: "Unique antibodies", value: String(t.uniqueAntibodies) },
+    { label: `Unique ${words.value.molecules}`, value: String(t.uniqueAntibodies) },
     { label: "Clonal redundancy", value: percent(t.redundantShare) },
     { label: "Quality floor", value: floor },
   ];
@@ -232,8 +238,8 @@ const sheetLists = computed(() =>
         </tbody>
       </table>
       <p v-if="total && total.plates > 1" :class="$style.note">
-        An antibody found on two plates counts on each plate's row, so the rows add up to more than
-        the total here.
+        {{ words.molecule === "antibody" ? "An" : "A" }} {{ words.molecule }} found on two plates
+        counts on each plate's row, so the rows add up to more than the total here.
       </p>
       <section v-for="list in sheetLists" :key="list.label" :class="$style.sheetList">
         <h3 :class="$style.heading">{{ list.label }} ({{ list.items.length }})</h3>

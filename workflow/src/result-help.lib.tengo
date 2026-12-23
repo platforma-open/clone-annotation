@@ -43,6 +43,18 @@ SEQUENCE := {
 	vAlignment: "Where the V region differs from its germline gene, as MiXCR reports it."
 }
 
+// The Sequences table's tooltips that read differently for a T-cell receptor.
+SEQUENCE_TCR := {
+	readSupport: func(r) { return "Reads behind the main consensus of this " + r.sides + " chain in the well. Consensuses with the same V gene, J gene and CDR3 count as one, their reads summed." },
+	callShare: func(r) { return "Reads in Main Consensus out of Counted Reads." },
+	sideCounted: func(r) { return "Reads of this " + r.sides + " chain in the well that went into a CDR3 group: reads with a CDR3, plus reads placed by the CDR3 they contain. The denominator of Share of Main Consensus." },
+	consensuses: func(r) { return "Consensuses of this " + r.sides + " chain in the well, the main one included; those with the same V gene, J gene and CDR3 count as one. More than one means the well holds other clones or artefacts." },
+	regionStatus: func(r) { return "\"Annotated\" when ANARCI found a whole variable domain, \"Truncated\" when it numbered one whose FR1 or FR4 is clipped, \"Failed\" when it found none." },
+	observedChain: func(r) { return "The chain class ANARCI found: A, B, G or D. Alpha and delta chains share V genes, so the run's receptor decides between A and D, and the J gene, the C gene and FR4 check it." },
+	dGene: func(r) { return "The best germline gene MiXCR found, out of the chain's own D genes. Only beta and delta chains have one." },
+	dHit: func(r) { return "The best germline gene MiXCR found, with its allele, out of the chain's own D genes. Only beta and delta chains have one." }
+}
+
 // A side of a pair or a clone, keyed by its field. The side's `chain` is the
 // detected chain and its `fileChain` the label from the file name.
 SIDE := {
@@ -108,6 +120,7 @@ describe := func(own, column) {
 
 export {
 	SEQUENCE: SEQUENCE,
+	SEQUENCE_TCR: SEQUENCE_TCR,
 	PAIR: PAIR,
 	CLONE: CLONE,
 	CONSENSUS_SIDE: CONSENSUS_SIDE,

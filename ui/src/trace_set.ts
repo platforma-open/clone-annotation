@@ -2,6 +2,7 @@ import type {
   FastaHeader,
   ImportFileHandle,
   InputForm,
+  Receptor,
 } from "@platforma-open/milaboratories.clone-annotation.model";
 import {
   getFilePathFromHandle,
@@ -117,10 +118,10 @@ export function describeCombined(
 
 export type CompiledPattern = { pattern?: PathPattern; error?: string };
 
-export function compilePattern(raw: string): CompiledPattern {
+export function compilePattern(raw: string, receptor: Receptor | undefined): CompiledPattern {
   if (raw.trim() === "") return {};
   try {
-    return { pattern: PathPattern.parse(raw) };
+    return { pattern: PathPattern.parse(raw, receptor) };
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
   }

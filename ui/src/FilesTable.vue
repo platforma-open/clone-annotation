@@ -59,7 +59,9 @@ const properties = computed(() => app.model.data.properties ?? []);
 
 // The join key must be built the same way the properties were, in `buildProperties`:
 // a record id for a name-keyed set, and the plate only when the files carry one.
-const pattern = computed(() => compilePattern(app.model.data.namePattern ?? "").pattern);
+const pattern = computed(
+  () => compilePattern(app.model.data.namePattern ?? "", app.model.data.receptor).pattern,
+);
 const identityIsName = computed(() => pattern.value?.identityIsName ?? false);
 const hasPlate = computed(() => pattern.value?.hasPlate ?? false);
 
@@ -391,7 +393,7 @@ const manyReadsColumns = computed<ColDef<FileRow>[]>(() => [
           flex: 2,
           minWidth: 260,
           headerTooltip:
-            "Why reads were dropped, most first. Not aligned: MiXCR found no V, J or constant gene; these could be off-target products. No V gene / No J or C gene: MiXCR found no V, or no J or constant, on the read's chain. V and J on different chains: the V and the J (or constant) belong to different loci. Below the quality threshold: the read's mean quality is under the Quality threshold. Matched two CDR3 groups equally / Didn't match a CDR3 group: a read without a readable CDR3 fits two clones equally, or none. CDR3 group too small: the read's CDR3 group has too few reads for a consensus. Too few reads for a consensus: fewer than 5 reads were left to build it from. Left out of the consensus: mitool built the consensus without the read. Consensus under 3 % of the chain's reads: the read's consensus holds less than 3 % of the well's reads of that chain (kappa and lambda count together), so it is not kept.",
+            "Why reads were dropped, most first. Not aligned: MiXCR found no V, J or constant gene; these could be off-target products. No V gene / No J or C gene: MiXCR found no V, or no J or constant, on the read's chain. V and J on different chains: the V and the J (or constant) belong to different loci. Chain of another receptor: the read is not a chain of the Receptor set in Settings. Below the quality threshold: the read's mean quality is under the Quality threshold. Matched two CDR3 groups equally / Didn't match a CDR3 group: a read without a readable CDR3 fits two clones equally, or none. CDR3 group too small: the read's CDR3 group has too few reads for a consensus. Too few reads for a consensus: fewer than 5 reads were left to build it from. Left out of the consensus: mitool built the consensus without the read. Consensus under 3 % of the chain's reads: the read's consensus holds less than 3 % of the well's reads of that chain (kappa and lambda count together), so it is not kept.",
           valueGetter: (row) => droppedReasons(row.data),
           tooltipValueGetter: (row) => droppedReasons(row.data),
         } satisfies ColDef<FileRow>,

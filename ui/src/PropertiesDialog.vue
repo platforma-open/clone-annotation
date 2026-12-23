@@ -34,7 +34,9 @@ const app = useApp();
 // A name-keyed set (a FASTA header or a per-file id, no well) identifies a clone
 // by its record id, not a plate and well. The sheet then maps on that id column,
 // and there is no plate to map.
-const pattern = computed(() => compilePattern(app.model.data.namePattern ?? "").pattern);
+const pattern = computed(
+  () => compilePattern(app.model.data.namePattern ?? "", app.model.data.receptor).pattern,
+);
 const identityIsName = computed(() => pattern.value?.identityIsName ?? false);
 const idLabel = computed(() => (identityIsName.value ? "Sequence ID" : "Well"));
 // A plate is mapped only when the files carry one. With no plate token the clone

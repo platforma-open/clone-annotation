@@ -558,6 +558,36 @@ def consensus(locus, reads):
     return {"bases": "ACGT", "quality": "5555", "readSupport": reads, "locus": locus}
 
 
+def contract_of(tmp_path, monkeypatch, dropped, counted=0):
+    """The report of one pool of one file that gave no consensus."""
+    monkeypatch.chdir(tmp_path)
+    counts = {"reads": counted + sum(dropped.values()), "counted": counted, "dropped": dropped}
+    for name, content in (
+            ("plan.json", [{"plate": "P1", "well": "A1", "chain": "", "files": ["f1"]}]),
+            ("manifest.json", {"f1": {"path": "a.fastq", "plate": "P1"}}),
+            ("split.json", {"files": {"f1": counts}, "pools": {}, "groups": {}, "clusters": {},
+                            "receptor": "IG"})):
+        pathlib.Path(name).write_text(json.dumps(content))
+    write_consensuses("consensus.fastq", [])
+    assert mr.main(["many_reads.py", "contract", "consensus.fastq", "plan.json", "manifest.json",
+                    "split.json"] + CONTRACT_ARGS) == 0
+    return json.loads(pathlib.Path("report.json").read_text())
+
+
+def test_a_well_full_of_another_receptor_says_so(tmp_path, monkeypatch):
+    report = contract_of(tmp_path, monkeypatch, {mr.OTHER_RECEPTOR: 20, mr.LOW_QUALITY: 3})
+    assert report["sequences"][0]["otherReceptor"] is True
+    assert [s["reason"] for s in report["sequences"] + report["setAside"]] == ["Other receptor"] * 2
+
+
+def test_a_few_reads_of_another_receptor_do_not_name_the_well(tmp_path, monkeypatch):
+    for dropped, counted in (({mr.OTHER_RECEPTOR: 3, mr.LOW_QUALITY: 20}, 0),
+                             ({mr.OTHER_RECEPTOR: 3}, 4), ({}, 0)):
+        report = contract_of(tmp_path, monkeypatch, dropped, counted)
+        assert "otherReceptor" not in report["sequences"][0]
+        assert report["sequences"][0]["reason"] == "No consensus"
+
+
 def sides_of(*pools):
     """declared_sides over pools given as (chain, pair key, [(locus, consensus reads)],
     {side: counted reads})."""
@@ -804,6 +834,25 @@ def test_read_alignments_reads_its_columns_by_name(tmp_path):
     assert found[4] == ("", mr.CHAINS_DIFFER, "", head, length, None, "")
     # A V start past the end of the target is no V start.
     assert found[5] == ("IGH", "", "", head, length, None, "")
+
+
+def test_read_alignments_keeps_the_run_s_receptor_and_tells_delta_by_its_j(tmp_path):
+    columns = ["bestJHit", "readId", "nSeqCDR3", "refPoints", "bestVAlignment",
+               "targetSequences", "bestCHit", "bestVHit"]
+    rows = [[j, str(i), "", "", "", ALIGNED_TARGET, "", v] for i, (v, j) in enumerate([
+        ("TRAV29DV5*00", "TRDJ1*00"), ("TRAV29DV5*00", "TRAJ33*00"),
+        ("TRBV7-9*00", "TRBJ2-1*00"), ("IGHV3-23*00", "IGHJ4*00"),
+        ("TRBV7-9*00", "TRAJ33*00")])]
+    path = tmp_path / "alignments.tsv"
+    path.write_text("\n".join("\t".join(r) for r in [columns] + rows) + "\n")
+
+    def loci(receptor):
+        return [found[0] or found[1] for found in mr.read_alignments(path, receptor).values()]
+
+    other, differ = mr.OTHER_RECEPTOR, mr.CHAINS_DIFFER
+    assert loci("TCRGD") == ["TRD", other, other, other, differ]
+    assert loci("TCRAB") == [other, "TRA", "TRB", other, differ]
+    assert loci("IG") == [other, other, other, "IGH", differ]
 
 
 def test_read_alignments_of_an_empty_table_is_empty(tmp_path):

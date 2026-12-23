@@ -2,6 +2,7 @@
 import { pathTail } from "@platforma-open/milaboratories.clone-annotation.model";
 import { PlBtnGhost, PlTextField } from "@platforma-sdk/ui-vue";
 import { computed, ref, watch } from "vue";
+import { useApp } from "./app";
 import type { Piece, Role } from "./pattern_builder";
 import {
   addFolder,
@@ -24,6 +25,7 @@ import {
 import type { SelectedFile } from "./trace_set";
 import { compilePattern } from "./trace_set";
 
+const app = useApp();
 const props = defineProps<{ files: SelectedFile[] }>();
 const pattern = defineModel<string>({ required: true });
 
@@ -42,7 +44,7 @@ const ROLES: { role: Role; label: string }[] = [
 
 // Parsed here, not taken from the parent: the watcher below runs before the
 // parent recomputes, and would read the previous pattern.
-const compiled = computed(() => compilePattern(pattern.value));
+const compiled = computed(() => compilePattern(pattern.value, app.model.data.receptor));
 
 const exampleIndex = ref(0);
 const emptySegments = ref(1);
@@ -102,7 +104,7 @@ readPattern();
  */
 function write(next: Piece[], reread?: { selectAt?: number }) {
   pieces.value = next;
-  const built = toPattern(example.value, next);
+  const built = toPattern(example.value, next, app.model.data.receptor);
   notes.value = built.notes;
   written = reread ? undefined : built.pattern;
   rereading = reread !== undefined && built.pattern !== pattern.value;

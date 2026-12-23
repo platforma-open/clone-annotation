@@ -1,8 +1,9 @@
 # Overview
 
 Takes the sequencing files of individually picked clones, in whatever form they arrived, and returns
-annotated antibody sequences carrying their plate and well identity and a quality assessment. Built
-for low-throughput discovery — hybridoma supernatants, single sorted B cells, phage picks — where
+annotated antibody or T-cell receptor sequences carrying their plate and well identity and a quality
+assessment. Built for low-throughput discovery — hybridoma supernatants, single sorted B or T cells,
+phage picks — where
 every clone is one well on a plate and every well is read on a capillary sequencer. Sequences are
 accepted as Sanger traces — ABIF (`.ab1`, `.abi`, `.ab`) or SCF — or as FASTA (nucleotide or amino
 acid) or FASTQ files, gzipped or plain.
@@ -43,9 +44,20 @@ ANARCI then numbers each sequence, giving framework and CDR boundaries and the o
 aligns it to germline genes, giving the V, D and J calls. Where the observed chain disagrees with the one the file name asserted, the block
 says so instead of trusting the label. Sequences MiXCR cannot describe are listed.
 
+## T-Cell Receptors
+
+Set **Receptor** in Settings to TCR-αβ or TCR-γδ for a set of T-cell receptor (TCR) clones. The
+tables and the exported columns then name the chains Beta and Alpha, or Delta and Gamma. One run
+holds one receptor: a sequence of another one fails with the reason "Other receptor".
+
+T-cell receptors are numbered by IMGT, the only scheme ANARCI has for them besides Aho. The species
+list shows the species MiXCR has TCR genes for. With a T-cell receptor set, file names can give the
+chain as `TRA`, `TRB`, `TRG`, `TRD`, `TCRA`, `alpha` and so on. Comparing clones to a reference is
+for antibodies only.
+
 ## Pairing And Collapse
 
-A well's heavy and light sequences become one clone, matched on a convention you declare. Single
+A well's two chains — heavy and light, beta and alpha, or delta and gamma — become one clone, matched on a convention you declare. Single
 domain material passes through whole, and anything that cannot be paired is listed.
 
 Clones that are letter-for-letter identical collapse into one variant. Every well behind a variant
@@ -61,7 +73,7 @@ Browser`, `Sequence Properties` and the rest consume it with no special handling
 The same chains can be downloaded as an [AIRR Rearrangement](https://docs.airr-community.org/en/stable/datarep/rearrangements.html)
 file with **Export AIRR** on the Results page, for tools outside the platform. It holds the clones
 table: one row per clone and chain, in the same order. Each row is named by the clone label and the locus, for example `C-ABCDE|IGH`, and carries the
-clone label as `cell_id`, so readers that pair chains by cell pair the clone's heavy and light.
+clone label as `cell_id`, so readers that pair chains by cell pair the clone's two chains.
 The row also lists the clone's wells, their count, the mean read quality and every measurement
 from the sheet, with the same value the clones table shows.
 

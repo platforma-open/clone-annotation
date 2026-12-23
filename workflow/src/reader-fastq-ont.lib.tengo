@@ -103,6 +103,8 @@ read := func(input) {
 		// The Quality threshold: reads under it (mean quality, averaged as error
 		// probabilities) are dropped before the grouping.
 		arg("--min-read-quality").arg(string(input.threshold)).
+		// Reads of another receptor's chains are dropped.
+		arg("--receptor").arg(input.receptor).
 		writeFile(tracy.planName, input.plan).
 		arg("--plan").arg(tracy.planName)
 	if settings.cutAtV == true {

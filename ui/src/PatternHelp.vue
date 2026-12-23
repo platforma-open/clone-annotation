@@ -50,7 +50,9 @@ const T = {
             </td>
             <td>
               <code>IGH</code>, <code>VL</code>, <code>HC</code>, <code>kappa</code>,
-              <code>IgG</code> and similar. For other codes list them: <code>{{ T.chainList }}</code
+              <code>IgG</code> and similar; with Receptor set to a T-cell receptor also
+              <code>TRB</code>, <code>alpha</code> and similar. For other codes list them:
+              <code>{{ T.chainList }}</code
               >.
             </td>
           </tr>

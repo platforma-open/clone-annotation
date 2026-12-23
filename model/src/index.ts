@@ -29,12 +29,15 @@ export type { AxisId, ImportFileHandle, PlSelectionModel, PTableKey };
 export { createPlSelectionModel, getFilePathFromHandle, getRawPlatformaInstance };
 export * from "./path_pattern";
 export * from "./leads";
+export * from "./receptors";
 import type { Lead, RegionRow } from "./leads";
+import { isTcr, runNumberingScheme, speciesIssue } from "./receptors";
 import { numberableLeads, runLeads, subRegionsOf } from "./leads";
 export type {
   InputForm,
   Property,
   PropertyType,
+  Receptor,
 } from "@platforma-open/milaboratories.clone-annotation.kind";
 import type { PathPatternMatch } from "./path_pattern";
 import { normalizeWell, PathPattern, propertyKey, readEnd } from "./path_pattern";
@@ -55,6 +58,7 @@ import type {
   FileShape,
   InputForm,
   Property,
+  Receptor,
 } from "@platforma-open/milaboratories.clone-annotation.kind";
 import { kind } from "@platforma-open/milaboratories.clone-annotation.kind";
 
@@ -158,24 +162,6 @@ export function recordCheckPending(data: RecordCheckData): boolean {
   const key = recordCheckKeyFor(data);
   return key !== undefined && data.recordChecked !== key;
 }
-
-// MiXCR's library holds no light-chain genes for alpaca and spalax, so their labels say so.
-export const SPECIES_OPTIONS = [
-  { label: "Alpaca (Vicugna pacos), heavy-chain genes only", value: "alpaca" },
-  { label: "Atlantic salmon (Salmo salar)", value: "salmon" },
-  { label: "Blind mole rat (Spalax galili), heavy-chain genes only", value: "spalax" },
-  { label: "Chicken (Gallus gallus)", value: "gallus" },
-  { label: "Cynomolgus macaque (Macaca fascicularis)", value: "mfas" },
-  { label: "Dog (Canis lupus familiaris)", value: "dog" },
-  { label: "Human (Homo sapiens)", value: "hsa" },
-  { label: "Llama (Lama glama)", value: "lama" },
-  { label: "Mouse (Mus musculus)", value: "mmu" },
-  { label: "Pig (Sus scrofa)", value: "pig" },
-  { label: "Rabbit (Oryctolagus cuniculus)", value: "rabbit" },
-  { label: "Rat (Rattus norvegicus)", value: "rat" },
-  { label: "Rhesus macaque (Macaca mulatta)", value: "mmul" },
-  { label: "Sheep (Ovis aries)", value: "sheep" },
-] as const;
 
 /** What the reader made of one input file. */
 export type TraceRead = {
@@ -387,6 +373,8 @@ export type QcTotal = {
 
 export type AnnotationReport = {
   scheme: string;
+  /** The receptor the run was set to. Absent in a report from before the setting. */
+  receptor?: Receptor;
   /** Sequences ANARCI could not number. They are not failed, only undescribed. */
   notNumbered: string[];
   /** Sequences no germline reference reached. Everything else about them stands. */
@@ -540,10 +528,13 @@ export function pathTail(path: string, segments: number): string {
   return seg.slice(Math.max(0, seg.length - segments)).join("/");
 }
 
-function parsePattern(pattern: string | undefined): PathPattern | undefined {
+function parsePattern(
+  pattern: string | undefined,
+  receptor: Receptor | undefined,
+): PathPattern | undefined {
   if (!pattern || pattern.trim() === "") return undefined;
   try {
-    return PathPattern.parse(pattern);
+    return PathPattern.parse(pattern, receptor);
   } catch {
     return undefined;
   }
@@ -684,13 +675,18 @@ function tagProperties(
   });
 }
 
+/** Whether the set can be compared to references: mitool compares nucleotides, and a
+ * reference is an antibody's VH, VL or scFv. */
+function takesReferences(data: BlockData): boolean {
+  return (data.form ?? "trace") !== "fastaAa" && !isTcr(data.receptor);
+}
+
 /**
- * The reference part of the run args. mitool compares nucleotides, so an amino-acid
- * set gets no reference calls. With auto-detection off each part carries its region
+ * The reference part of the run args. With auto-detection off each part carries its region
  * table, and the sub-regions named in them become clone columns.
  */
 function referenceArgs(data: BlockData) {
-  if ((data.form ?? "trace") === "fastaAa") return { leads: [], subRegions: [] };
+  if (!takesReferences(data)) return { leads: [], subRegions: [] };
   const manual = data.autoDetectRegions === false;
   const leads = runLeads(data.leads, manual);
   return {
@@ -746,6 +742,8 @@ const dataModel = new DataModelBuilder({ kind })
         ? { ...prev.readLengthGraph, title: "Length per Read" }
         : prev.readLengthGraph,
   }))
+  // v5 -> v6: the receptor setting. Every set before it was read as antibodies.
+  .migrate<BlockData>("v6", (prev) => ({ ...prev, receptor: prev.receptor ?? "IG" }))
   .init(({ params }) => ({
     name: DEFAULT_NAME,
     leads: [],
@@ -788,6 +786,7 @@ const dataModel = new DataModelBuilder({ kind })
     },
     form: "trace",
     qualityThreshold: DEFAULT_QUALITY_THRESHOLD,
+    receptor: "IG",
     numberingScheme: "imgt",
     species: "hsa",
     exportWells: "passed",
@@ -834,15 +833,17 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     recordCheckFiles: recordCheckSample(data),
     // Numbered here so the region tables can start from ANARCI's borders. Only the
     // sequences matter, so editing a table does not renumber.
-    references: (data.form ?? "trace") === "fastaAa" ? [] : numberableLeads(data.leads),
-    numberingScheme: data.numberingScheme ?? "imgt",
+    references: takesReferences(data) ? numberableLeads(data.leads) : [],
+    numberingScheme: runNumberingScheme(data) ?? "imgt",
   }))
 
   .args((data) => {
     // Run waits for the record check, whose files may still be uploading on a slow
     // connection. Throwing keeps Run off.
     if (recordCheckPending(data)) throw new Error("Checking the input files");
-    const pattern = parsePattern(data.namePattern);
+    const noGenes = speciesIssue(data.receptor, data.species);
+    if (noGenes !== undefined) throw new Error(noGenes);
+    const pattern = parsePattern(data.namePattern, data.receptor);
     const traces = tracesWithFields(data, pattern);
     const identity = identityFields(pattern);
     return {
@@ -860,7 +861,8 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       namePattern: data.namePattern,
       declaredFields: declaredFields(pattern),
       qualityThreshold: data.qualityThreshold,
-      numberingScheme: data.numberingScheme,
+      receptor: data.receptor ?? "IG",
+      numberingScheme: runNumberingScheme(data),
       species: data.species,
       exportWells: data.exportWells,
       ...referenceArgs(data),
@@ -1193,6 +1195,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     fileShape: data.fileShape,
     namePattern: data.namePattern,
     qualityThreshold: data.qualityThreshold,
+    receptor: data.receptor,
     numberingScheme: data.numberingScheme,
     species: data.species,
     exportWells: data.exportWells,
@@ -1206,7 +1209,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
   // will appear rather than hiding it. Read Quality charts Phred per read, so it
   // is dropped for a form that carries no quality.
   .sections((ctx) => {
-    const pattern = parsePattern(ctx.data.namePattern);
+    const pattern = parsePattern(ctx.data.namePattern, ctx.data.receptor);
     const nameId = pattern?.identityIsName ?? false;
     const sections: Array<{ type: "link"; href: `/${string}`; label: string }> = [
       { type: "link", href: "/", label: "Files" },

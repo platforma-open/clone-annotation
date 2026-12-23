@@ -118,7 +118,7 @@ watch(
   },
 );
 
-const compiled = computed(() => compilePattern(draft.pattern));
+const compiled = computed(() => compilePattern(draft.pattern, app.model.data.receptor));
 
 // Switching the input type or file shape changes what the pattern matches: a file
 // path versus a record header. The old pattern no longer fits, so it is cleared

@@ -1,7 +1,8 @@
 help := import(":result-help")
 sequenceCols := import(":sequence-cols")
+receptors := import(":receptors")
 
-// The p-column shape of the clone table: one row per distinct antibody, with
+// The p-column shape of the clone table: one row per distinct clone, with
 // every well it was seen in.
 
 FEATURES := ["VDJRegion", "FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
@@ -107,6 +108,7 @@ settings := func(properties, sides, ...opts) {
 	// A many-reads (nanopore) side is a consensus: its labels and help are the
 	// Sequences table's, and the Sanger-only fields are left out.
 	manyReads := len(opts) > 4 && opts[4] == true
+	receptor := receptors.of(len(opts) > 5 ? opts[5] : undefined)
 	wellsLabel := nameId ? "Sequence IDs" : "Wells"
 	wellCountLabel := nameId ? "Number of Sequences" : "Number of Wells"
 	perWell := nameId ? " (per Sequence)" : " (per Well)"
@@ -124,7 +126,7 @@ settings := func(properties, sides, ...opts) {
 
 	isGene := { vGene: true, dGene: true, jGene: true, cGene: true }
 	for side in sides {
-		title := side == "heavy" ? "Heavy" : "Light"
+		title := receptor.titles[side]
 		for f in PER_SIDE {
 			if aminoAcid && isGene[f] == true {
 				continue
@@ -144,8 +146,8 @@ settings := func(properties, sides, ...opts) {
 			columns = append(columns, c)
 		}
 		// Isotype is a heavy-chain property (IgG/IgM/...); a light chain has none, its
-		// class being its C gene (kappa/lambda). So it is a heavy-only column.
-		if side == "heavy" && !aminoAcid {
+		// class being its C gene (kappa/lambda), and a T-cell chain has none either.
+		if side == "heavy" && receptor.hasIsotype && !aminoAcid {
 			columns = append(columns,
 				col("heavy_isotype", "String", "Heavy Isotype", SHOWN["heavy_isotype"] == true))
 		}

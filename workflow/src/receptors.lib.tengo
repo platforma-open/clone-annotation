@@ -1,0 +1,61 @@
+// The receptors a run can be set to, and the names each one's chains go by.
+//
+// A run holds one receptor. Its two chains keep the side names "heavy" (the chain with
+// a D gene: heavy, beta, delta) and "light" (the one without: light, alpha, gamma) in
+// every file and column id; only the specs and the labels say which chain it is.
+
+DEFAULT := "IG"
+
+RECEPTORS := {
+	IG: {
+		id: "IG",
+		chains: { heavy: "IGHeavy", light: "IGLight" },
+		titles: { heavy: "Heavy", light: "Light" },
+		oneOf: { heavy: "a heavy chain", light: "a light chain" },
+		sides: "heavy or light",
+		molecule: "antibody",
+		molecules: "antibodies",
+		moleculesTitle: "Antibodies",
+		// The constant gene gives a class (IgG, IgM, ...).
+		hasIsotype: true
+	},
+	TCRAB: {
+		id: "TCRAB",
+		chains: { heavy: "TCRBeta", light: "TCRAlpha" },
+		titles: { heavy: "Beta", light: "Alpha" },
+		oneOf: { heavy: "a beta chain", light: "an alpha chain" },
+		sides: "beta or alpha",
+		molecule: "T-cell receptor",
+		molecules: "T-cell receptors",
+		moleculesTitle: "T-Cell Receptors",
+		hasIsotype: false
+	},
+	TCRGD: {
+		id: "TCRGD",
+		chains: { heavy: "TCRDelta", light: "TCRGamma" },
+		titles: { heavy: "Delta", light: "Gamma" },
+		oneOf: { heavy: "a delta chain", light: "a gamma chain" },
+		sides: "delta or gamma",
+		molecule: "T-cell receptor",
+		molecules: "T-cell receptors",
+		moleculesTitle: "T-Cell Receptors",
+		hasIsotype: false
+	}
+}
+
+// ANARCI's file per chain class. It writes only the classes it found.
+ANARCI_CLASSES := ["H", "KL", "A", "B", "G", "D"]
+
+of := func(receptor) {
+	if is_undefined(receptor) {
+		return RECEPTORS[DEFAULT]
+	}
+	return RECEPTORS[receptor]
+}
+
+export {
+	DEFAULT: DEFAULT,
+	RECEPTORS: RECEPTORS,
+	ANARCI_CLASSES: ANARCI_CLASSES,
+	of: of
+}
