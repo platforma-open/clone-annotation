@@ -38,7 +38,7 @@ from regions import (
     junction,
     position_columns,
 )
-from receptors import (IG, RECEPTORS, alpha_or_delta, contradicted_class, declared_class,
+from receptors import (IG, J_CLASS, RECEPTORS, alpha_or_delta, contradicted_class, declared_class,
                        gene_locus, keep_own_d, split_buckets)
 
 COMPLEMENT = str.maketrans("ACGTNacgtn", "TGCANtgcan")
@@ -198,7 +198,7 @@ def reason_help(many_reads=False, settings=None, chains_declared=False, receptor
                                 else set())
              | (set() if chains_declared else CHAIN_NAME_ONLY)
              if many_reads else MANY_READS_ONLY)
-    if many_reads or not run.alias:
+    if not run.alias:
         leave = leave | {CLASS_UNCLEAR}
     return ([{"label": r, "verdict": FAILED, "help": texts[r]} for r in FAILED_REASONS
              if r not in leave]
@@ -1362,8 +1362,8 @@ def call_entry(entries, side, side_reads, settings):
 
 
 def own_reason(member):
-    """Why a consensus isn't productive, as a well reason: MiXCR's frame or stop verdict,
-    else no numbered domain, else a domain cut short."""
+    """Why a consensus isn't productive, as a well reason: another receptor's chain, MiXCR's
+    frame or stop verdict, else no numbered domain, else a domain cut short."""
     annotated = member["entry"]
     if member["failure"]:
         return member["failure"]
@@ -2611,6 +2611,35 @@ def main(argv=None):
             **({"sideTag": sequence["sideTag"]} if sequence.get("sideTag") else {}),
         }
 
+    def check_receptor(ids, picks):
+        """Whether a read is a chain of the run's receptor, asked before its domains are
+        accepted: (another receptor's class or None, whether alpha or delta stays unclear,
+        the record its genes are filed under). `ids` holds the read first, then the others
+        to look for where nothing fits the run."""
+        read = ids[0]
+        if not picks:
+            found = (pick_frame(i, other_buckets) for i in ids)
+            return next((f[0] for f in found if f), None), False, read
+        unclear = False
+        for pick in picks:
+            # trim files each domain of a two-domain read under a record of its own.
+            record = read if len(picks) == 1 else read + SCFV_ID_SEP + pick[0]
+            evidence = {
+                "j_gene": (aligned.get(record) or {}).get("jGene"),
+                "c_gene": (constant.get(read) or {}).get("cGene"),
+                "fr4": domain_fr4(pick, args.scheme),
+            }
+            stray = contradicted_class(pick[0], args.receptor, **evidence)
+            if stray:
+                return stray, False, record
+            if (pick[2][4] in RECEPTORS[args.receptor].alias
+                    and alpha_or_delta(**evidence) is None):
+                unclear = True
+        # A read with both chains of the run is one of its molecules, whatever else it holds.
+        stray = (other_domain(read, picks[0], other_buckets, args.scheme)
+                 if len(picks) == 1 else None)
+        return stray, unclear and not stray, read
+
     def annotate_candidate(sequence, candidate):
         """One candidate consensus of a many-reads side, annotated as a sequence of its
         own, with whether it is productive: complete, no stop codon, and in frame by
@@ -2621,8 +2650,14 @@ def main(argv=None):
         picks = scfv_split(cid, by_bucket, args.scheme)
         pick = next((p for p in picks if SIDES.get(p[0]) == candidate.get("side")),
                     picks[0] if picks else None)
-        if pick:
+        stray, unclear, _record = check_receptor([cid], picks)
+        if stray:
+            annotated["status"] = STATUS_FAILED
+            annotated["otherReceptor"] = CLASS_NAME[stray]
+        elif pick:
             fill_domain(annotated, pick, nucleotide, sequence)
+            if unclear:
+                annotated["classUnclear"] = True
         else:
             annotated["status"] = STATUS_FAILED
         # Germline and genes only; a missing alignment is noted once, for the side.
@@ -2636,7 +2671,8 @@ def main(argv=None):
         bad = counts and state in ("oof", "stop")
         whole = (annotated.get("status") == STATUS_ANNOTATED and annotated.get("domainComplete")
                  and not annotated.get("stopRegion"))
-        failure = (FRAMESHIFT if bad and state == "oof"
+        failure = (OTHER_RECEPTOR if stray
+                   else FRAMESHIFT if bad and state == "oof"
                    else STOP_CODON if bad or annotated.get("stopRegion") else None)
         productive = bool(whole and not bad)
         annotated["frameshift"] = "yes" if counts and state == "oof" else "no" if counts else ""
@@ -2684,7 +2720,8 @@ def main(argv=None):
                         callShare=round(shown["reads"] / total, 3) if total else None,
                         consensuses=sum(1 for e in entries if e["side"] == side))
         if not entry.get("observedChain"):
-            not_numbered.append(where.strip())
+            if not entry.get("otherReceptor"):
+                not_numbered.append(where.strip())
         elif args.mixcr and member["id"] not in aligned:
             not_aligned.append(where.strip())
         return entry
@@ -2697,8 +2734,11 @@ def main(argv=None):
         chosen = choose_candidate(sequence, by_bucket, args.scheme)
         nucleotide = nucleotides.get(chosen)
         picks = scfv_split(chosen, by_bucket, args.scheme)
+        # Every id of the sequence: the merge can be broken where one of its reads is not.
+        stray, unclear, record = check_receptor(
+            [chosen] + [m["id"] for m in [sequence] + sequence.get("alternatives", [])], picks)
 
-        if len(picks) == 2:
+        if len(picks) == 2 and not stray:
             # An scFv read: one entry per domain, a known construct pair. The two
             # chains share the read, so they share its id and pair key; the side
             # keeps their sequence keys apart.
@@ -2707,6 +2747,8 @@ def main(argv=None):
                 entry["sideTag"] = pick[0]
                 entry["construct"] = True
                 fill_domain(entry, pick, nucleotide, sequence)
+                if unclear and pick[0] in J_CLASS.values():
+                    entry["classUnclear"] = True
                 # trim wrote each domain as its own record, so MiXCR aligned it
                 # under the read id plus the side. The constant align ran on the
                 # whole read, so its call is under the read id and belongs only to
@@ -2719,39 +2761,22 @@ def main(argv=None):
                 annotations.append(entry)
         else:
             entry = base_entry(sequence, chosen)
-            # Another receptor's chain: ANARCI numbers it, or a second domain of the
-            # read, as one, or the evidence for alpha or delta says so. It keeps its genes
-            # but is no chain of the run.
-            if picks:
-                evidence = {
-                    "j_gene": (aligned.get(chosen) or {}).get("jGene"),
-                    "c_gene": (constant.get(chosen) or {}).get("cGene"),
-                    "fr4": domain_fr4(picks[0], args.scheme),
-                }
-                stray = (contradicted_class(picks[0][0], args.receptor, **evidence)
-                         or other_domain(chosen, picks[0], other_buckets, args.scheme))
-                own_call = picks[0][2][4]
-                if (not stray and own_call in RECEPTORS[args.receptor].alias
-                        and alpha_or_delta(**evidence) is None):
-                    entry["classUnclear"] = True
-            else:
-                # The merge can be broken where one of its reads is not.
-                ids = [sequence["id"]] + [a["id"] for a in sequence.get("alternatives", [])]
-                stray = next((found[0] for found in
-                              (pick_frame(i, other_buckets) for i in ids) if found), None)
             if stray:
+                # It keeps its genes but is no chain of the run.
                 entry["status"] = STATUS_FAILED
                 entry["otherReceptor"] = CLASS_NAME[stray]
             elif picks:
                 fill_domain(entry, picks[0], nucleotide, sequence)
+                if unclear:
+                    entry["classUnclear"] = True
             else:
                 entry["status"] = STATUS_FAILED
                 # Only a sequence that produced bases can fail to be numbered. One
                 # that never had a read is already accounted for upstream.
                 if sequence.get("source") != "none":
                     not_numbered.append(where.strip())
-            join_mixcr(entry, chosen, where, sequence.get("source"))
-            remember(entry, nucleotide, chosen)
+            join_mixcr(entry, record, where, sequence.get("source"))
+            remember(entry, nucleotide, record)
             annotations.append(entry)
 
     # Before pairing, so a chain whose domain a reference gave pairs like any other.

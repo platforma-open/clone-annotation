@@ -249,7 +249,12 @@ function separatorAt(example: string, pieces: Piece[], i: number): boolean {
  * Turns a piece into an optional `[ ]` part. The separator before it goes in too,
  * or the one after it at the start of a name, so that "P7_LC" gives `P7[_LC]`.
  */
-export function makeOptional(example: string, pieces: Piece[], i: number): Piece[] {
+export function makeOptional(
+  example: string,
+  pieces: Piece[],
+  i: number,
+  receptor?: Receptor,
+): Piece[] {
   const p = pieces[i]!;
   if (p.section !== undefined || p.role === "well") return pieces;
   let first = i;
@@ -258,7 +263,7 @@ export function makeOptional(example: string, pieces: Piece[], i: number): Piece
   else if (separatorAt(example, pieces, i + 1)) last = i + 1;
   const inner = pieces
     .slice(first, last + 1)
-    .map((q) => pieceText(example, q, [], undefined, true))
+    .map((q) => pieceText(example, q, [], receptor, true))
     .join("");
   const part: Piece = {
     from: pieces[first]!.from,

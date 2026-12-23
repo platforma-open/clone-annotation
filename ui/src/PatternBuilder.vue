@@ -184,7 +184,7 @@ function join() {
 function optional() {
   if (selected.value === undefined) return;
   const at = pieces.value[selected.value]!.from;
-  const next = makeOptional(example.value, pieces.value, selected.value);
+  const next = makeOptional(example.value, pieces.value, selected.value, app.model.data.receptor);
   const part = next.find((p) => p.section !== undefined && p.from <= at && at < p.to);
   if (next !== pieces.value) write(next, { selectAt: part?.from });
 }

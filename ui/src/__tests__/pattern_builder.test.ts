@@ -255,6 +255,18 @@ describe("optional parts", () => {
     expect(toPattern(e, makeOptional(e, pieces, 2)).pattern).toBe("{{Well}}[_{{Direction}}].ab1");
   });
 
+  test("an optional chain is read with the receptor's own names", () => {
+    const e = "A1_gamma.ab1";
+    const pieces = setRole(setRole(defaultPieces(e), 0, "well"), 2, "chain");
+    const written = (receptor?: "TCRGD") =>
+      toPattern(e, makeOptional(e, pieces, 2, receptor), receptor).pattern;
+    expect(written("TCRGD")).toBe("{{Well}}[_{{Chain}}].ab1");
+    const chain = "delta";
+    const match = PathPattern.parse(written("TCRGD"), "TCRGD").match(`A2_${chain}.ab1`);
+    expect(match?.chain?.value).toBe(chain);
+    expect(written()).toBe("{{Well}}[_{{Chain:gamma}}].ab1");
+  });
+
   test("the well cannot be optional", () => {
     const e = "A1.ab1";
     const pieces = setRole(defaultPieces(e), 0, "well");

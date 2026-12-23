@@ -1977,6 +1977,68 @@ def test_a_broken_merge_does_not_hide_another_receptor():
     check("nothing numbered", sequences["A1"]["qcReason"], "Annotation failed")
 
 
+def test_a_two_domain_read_is_checked_for_alpha_and_delta():
+    both = {"A": ["x"], "G": [("x", 140)]}
+    result, pairs, _sequences = tcr_run("TCRGD", [("x", "A1", "")], both)
+    check("an alpha domain is no delta",
+          [(a.get("otherReceptor"), a.get("observedChain")) for a in result["annotations"]],
+          [("TRA", None)])
+    check("the well says why", result["wells"][0]["reason"], "Other receptor")
+    check("no pair", len(pairs), 0)
+    result, pairs, _sequences = tcr_run("TCRGD", [("x", "A1", "")], both, {"x": DELTA_FR4})
+    check("a delta domain pairs with its gamma",
+          [a["pairStatus"] for a in result["annotations"]], ["Paired", "Paired"])
+    unclear = dict(DELTA_FR4)
+    unclear.update({127: "Q", 128: "S"})
+    result, _pairs, _sequences = tcr_run("TCRGD", [("x", "A1", "")], both, {"x": unclear})
+    check("only the delta side is unclear",
+          {a["observedChain"]: a.get("classUnclear") for a in result["annotations"]},
+          {"D": True, "G": None})
+
+
+def many_reads_run(receptor, residues, j_gene="TRAJ33", anarci="A"):
+    """One nanopore well with one alpha-side consensus, whose J MiXCR placed on `j_gene`."""
+    work = tempfile.mkdtemp()
+    at = lambda name: os.path.join(work, name)
+    json.dump({"sequences": [
+        {"id": "m0", "plate": "P1", "well": "A1", "chain": "", "source": "consensus",
+         "side": "light", "sideTag": "KL", "sideReads": {"light": 20}, "pairKey": "P1|A1",
+         "candidates": [{"id": "m0_c1", "readSupport": 18, "side": "light", "locus": "TRA",
+                         "length": 390, "meanQuality": 30}]}]}, open(at("report.json"), "w"))
+    write_anarci_typed(at("a.csv"), [("m0_c1|0", "150.0", 0)], anarci, {"m0_c1|0": residues})
+    with open(at("mixcr.tsv"), "w") as handle:
+        header = full_header("descrsR1\ttopChains\tbestVGene\tbestJGene\tbestVHit\tbestJHit\n")
+        # The columns a nanopore set and a T-cell run need on top.
+        handle.write(header.rstrip("\n") + "\tpositionOfCDR3Begin\tpositionOfFR4Begin"
+                     "\tallDHitsWithScore\tallDAlignments\n")
+        handle.write("m0_c1\tTRA\tTRAV29DV5\t%s\tTRAV29DV5*00\t%s*00\n" % (j_gene, j_gene))
+    return run_annotate(work, at("report.json"), [
+        "--amino-acid", "--multi-consensus", "--receptor", receptor, "--mixcr", at("mixcr.tsv"),
+        "--csv_%s" % anarci.lower(), at("a.csv"), "--out_consensuses", at("c.json")])
+
+
+def test_a_nanopore_delta_consensus_on_a_traj_gene_is_no_alpha():
+    result = many_reads_run("TCRAB", DELTA_FR4)
+    called = result["annotations"][0]
+    check("the side fails", (called.get("otherReceptor"), called.get("observedChain")),
+          ("TRD", None))
+    check("the well says why", [w["reason"] for w in result["wells"]], ["Other receptor"])
+    check("it is listed as not productive",
+          [r["productive"] for r in called["consensusList"]], ["no"])
+    result = many_reads_run("TCRAB", {})
+    check("an alpha consensus is called", result["annotations"][0]["observedChain"], "A")
+    check("without the reason", "Other receptor" in result["annotations"][0]["callReasons"], False)
+
+
+def test_an_unclear_nanopore_chain_gets_the_warning():
+    unclear = dict(DELTA_FR4)
+    unclear.update({127: "Q", 128: "S"})
+    result = many_reads_run("TCRAB", unclear, "-", anarci="D")
+    check("flagged", result["annotations"][0].get("classUnclear"), True)
+    check("the help explains it", "Alpha or delta unclear"
+          in [h["label"] for h in result["reasonHelp"]], True)
+
+
 def test_greek_letters_name_isotypes_in_an_antibody_run():
     _result, pairs, sequences = tcr_run(
         "IG", [("h", "A1", "gamma"), ("k", "A1", "kappa")], {"H": ["h"], "KL": ["k"]})
