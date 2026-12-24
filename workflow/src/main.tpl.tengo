@@ -3,6 +3,7 @@ assets := import("@platforma-sdk/workflow-tengo:assets")
 exec := import("@platforma-sdk/workflow-tengo:exec")
 file := import("@platforma-sdk/workflow-tengo:file")
 fmt := import("fmt")
+text := import("text")
 pframes := import("@platforma-sdk/workflow-tengo:pframes")
 pcolumn := import("@platforma-sdk/workflow-tengo:pframes.pcolumn")
 xsv := import("@platforma-sdk/workflow-tengo:pframes.xsv")
@@ -21,6 +22,7 @@ readerFastqOnt := import(":reader-fastq-ont")
 consensus := import(":consensus")
 mixcr := import(":mixcr")
 refRegions := import(":ref-regions")
+featureLib := import(":features")
 
 // One reader per input form. Each writes the same reads-stage contract, so the
 // whole annotate -> pair -> collapse -> emit tail is shared. Modelled on
@@ -163,6 +165,19 @@ wf.body(func(args) {
 		// and annotate.py collapses on amino acid.
 		isAminoAcid := form == "fastaAa"
 
+		// What makes two wells one clone, and which regions imputation completes.
+		// Read once here; annotate.py and the table specs are both given the result,
+		// so the rule has one home.
+		feature := featureLib.parse(args.assembleClonesBy)
+		// Filling needs a germline or a reference, and an amino-acid set has neither.
+		imputed := args.imputeGermline == true && !isAminoAcid ? feature.imputed : []
+		featureInfo := {
+			feature: feature.feature,
+			label: featureLib.label(feature),
+			spanColumn: feature.isSpan,
+			imputed: imputed
+		}
+
 		// The nanopore reader aligns reads with MiXCR, so it needs the species too.
 		species := args.species
 		if is_undefined(species) {
@@ -234,6 +249,8 @@ wf.body(func(args) {
 			addFile("anarci_KL.csv", anarci.getFile("anarci_KL.csv")).
 			arg("--report").arg(tracy.reportName).
 			arg("--scheme").arg(scheme).
+			arg("--assemble-feature").arg(feature.feature).
+			arg("--assemble-regions").arg(text.join(feature.regions, ",")).
 			arg("--csv_h").arg("anarci_H.csv").
 			arg("--csv_kl").arg("anarci_KL.csv").
 			writeFile("properties.json", allProps).
@@ -416,6 +433,43 @@ wf.body(func(args) {
 				resources({ queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } }).
 				run()
 
+			// The whole domain with germline letters, lowercase, where the read did not
+			// reach it, from a third align of the same trimmed reads. It needs its own
+			// pass because the main align's boundaries float and MiXCR imputes nothing
+			// across a floating boundary. Only the imputed domain is taken from it; the
+			// genes, the markup and the germline track stay with the main align, whose
+			// floating boundaries are what the rest of the block is built on.
+			if len(imputed) > 0 {
+				alignImputed := mixcr.align({
+					software: mixcrSw,
+					preset: "generic-amplicon",
+					species: species,
+					boundary: "J",
+					rigid: true,
+					input: { name: "trimmed.fasta", file: trimmed.getFile("trimmed.fasta") },
+					output: "imputing.vdjca",
+					resources: { queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } },
+					extra: ["-OsaveOriginalReads=true"]
+				})
+				exportedImputed := exec.builder().
+					software(mixcrSw).
+					env("MI_USE_SYSTEM_CA", "true").
+					secret("MI_LICENSE", "MI_LICENSE").
+					addFile("imputing.vdjca", alignImputed.getFile("imputing.vdjca")).
+					arg("exportAlignments").
+					arg("-descrsR1").
+					arg("-nFeatureImputed").arg("VDJRegion").
+					arg("imputing.vdjca").
+					arg("imputed.tsv").
+					saveFile("imputed.tsv").
+					printErrStreamToStdout().
+					resources({ queue: "medium", onCPU: { cpu: 2, ram: "6GiB" } }).
+					run()
+				annotated.
+					addFile("imputed.tsv", exportedImputed.getFile("imputed.tsv")).
+					arg("--mixcr-imputed").arg("imputed.tsv")
+			}
+
 			annotated.
 				addFile("alignments.tsv", exported.getFile("alignments.tsv")).
 				addFile("constant.tsv", exportedConstant.getFile("constant.tsv")).
@@ -491,11 +545,15 @@ wf.body(func(args) {
 			// The references' FR/CDR borders, so mitool cuts each variant along them. Auto
 			// detection stops the run, naming the reference, when ANARCI cannot number one
 			// to FR4; the scientist then sets its regions by hand.
+			// The regions the assembling feature leaves out are marked imputed in the
+			// overlay. mitool then drops them from the span a read has to cover and fills
+			// them from the parent, so a read that stops inside FR1 is still called.
+			fillRegions := len(imputed) > 0 ? featureLib.fillRegions(feature) : []
 			regions := undefined
 			if args.autoDetectRegions == false {
-				regions = refRegions.manual(args.leads)
+				regions = refRegions.manual(args.leads, fillRegions)
 			} else {
-				regions = refRegions.number(args.leads, scheme, true)
+				regions = refRegions.number(args.leads, scheme, true, fillRegions)
 			}
 
 			analyzed := exec.builder().
@@ -542,6 +600,9 @@ wf.body(func(args) {
 				saveFile("parent_state.tsv")
 		}
 
+		if len(imputed) > 0 {
+			annotated.arg("--impute-regions").arg(text.join(imputed, ","))
+		}
 		if chainsDeclared {
 			annotated.arg("--chains-declared")
 		}
@@ -573,7 +634,7 @@ wf.body(func(args) {
 		// with its filtering, sorting and column chooser.
 		imported := xsv.importFile(
 			annotatedRun.getFile("sequences.tsv"), "tsv",
-			sequenceCols.settings(allProps, args.identityIsName, isAminoAcid, isManyReads),
+			sequenceCols.settings(allProps, args.identityIsName, isAminoAcid, isManyReads, featureInfo),
 			{ splitDataAndSpec: true }
 		)
 
@@ -591,7 +652,7 @@ wf.body(func(args) {
 		if is_undefined(label) || label == "" {
 			label = "Clone Annotation"
 		}
-		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid, manyReads: isManyReads, chainsDeclared: chainsDeclared, withParent: withParent, subRegions: withParent && !is_undefined(args.subRegions) ? args.subRegions : [] }
+		params := { blockId: blockId, label: label, scheme: scheme, identityIsName: args.identityIsName, aminoAcid: isAminoAcid, manyReads: isManyReads, chainsDeclared: chainsDeclared, withParent: withParent, subRegions: withParent && !is_undefined(args.subRegions) ? args.subRegions : [], feature: featureInfo }
 		if len(allProps) > 0 {
 			params.properties = allProps
 		}
@@ -631,7 +692,7 @@ wf.body(func(args) {
 				idOf[manifest[id].path] = id
 			}
 			traceFiles := render.createEphemeral(traceFilesTpl, {
-				params: smart.createJsonResource({ idOf: idOf, blockId: blockId, label: label, aminoAcid: isAminoAcid }),
+				params: smart.createJsonResource({ idOf: idOf, blockId: blockId, label: label, aminoAcid: isAminoAcid, feature: feature.feature }),
 				traces: staged.build(),
 				traceReads: annotatedRun.getFileContent("trace_reads.tsv"),
 				pairing: annotatedRun.getFileContent("pairing.json")

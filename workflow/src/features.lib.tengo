@@ -1,0 +1,120 @@
+// Which feature a clone is assembled by, and what that implies.
+//
+// The value vocabulary is mixcr-clonotyping's, so the feature strings downstream blocks
+// read mean the same thing in both blocks: a single feature name (`CDR3`, `VDJRegion`),
+// a `X_TO_FR4` alias, or a `{XBegin:YEnd}` range.
+
+ll := import("@platforma-sdk/workflow-tengo:ll")
+text := import("text")
+
+REGIONS := ["FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
+WHOLE := "VDJRegion"
+
+indexOf := func(region) {
+	for i, r in REGIONS {
+		if r == region {
+			return i
+		}
+	}
+	return -1
+}
+
+// The two ends of a span value, as region names. The brace form carries `Begin` / `End`
+// suffixes a reference point needs and the region name does not.
+bounds := func(value) {
+	if text.contains(value, "_TO_") {
+		parts := text.split(value, "_TO_")
+		if len(parts) == 2 {
+			return parts
+		}
+		return undefined
+	}
+	if text.has_prefix(value, "{") && text.has_suffix(value, "}") {
+		parts := text.split(value[1:len(value) - 1], ":")
+		if len(parts) == 2 {
+			return [
+				text.replace(parts[0], "Begin", "", -1),
+				text.replace(parts[1], "End", "", -1)
+			]
+		}
+		return undefined
+	}
+	return undefined
+}
+
+// What assembling by `value` means:
+//   feature  the name identity and the main sequence column carry
+//   regions  the regions the span covers, in order; their sequences joined are the
+//            feature's own sequence
+//   imputed  the regions germline imputation fills, the whole VDJRegion included
+//   isSpan   whether the feature is a span of its own, needing a column no region has
+//
+// Imputation fills what lies outside the span, and the whole VDJRegion unless the span
+// already covers FR1 to FR4. `CDR3` and `VDJRegion` fill nothing, as in mixcr-clonotyping.
+parse := func(value) {
+	if is_undefined(value) || value == "" || value == WHOLE {
+		return { feature: WHOLE, regions: REGIONS, imputed: [], isSpan: false }
+	}
+	if value == "CDR3" {
+		return { feature: "CDR3", regions: ["CDR3"], imputed: [], isSpan: false }
+	}
+	ends := bounds(value)
+	ll.assert(!is_undefined(ends), "Cannot read the assembling feature %v", value)
+	first := indexOf(ends[0])
+	last := indexOf(ends[1])
+	ll.assert(first >= 0 && last >= 0 && first <= last,
+		"Cannot read the assembling feature %v", value)
+
+	regions := []
+	for i := first; i <= last; i++ {
+		regions = append(regions, REGIONS[i])
+	}
+	imputed := []
+	for i := 0; i < first; i++ {
+		imputed = append(imputed, REGIONS[i])
+	}
+	for i := last + 1; i < len(REGIONS); i++ {
+		imputed = append(imputed, REGIONS[i])
+	}
+	if len(imputed) > 0 {
+		imputed = append(imputed, WHOLE)
+	}
+	// FR1 to FR4 is the whole domain under another name, and CDR3 alone is the plain
+	// region; both already have a column.
+	whole := first == 0 && last == len(REGIONS) - 1
+	return {
+		feature: whole ? WHOLE : value,
+		regions: regions,
+		imputed: imputed,
+		isSpan: !whole && len(regions) > 1
+	}
+}
+
+// The imputed regions alone, without the whole-domain column name. The reference
+// overlay has a row per region and none for the whole, so only these can be marked.
+fillRegions := func(parsed) {
+	out := []
+	for _, region in parsed.imputed {
+		if region != WHOLE {
+			out = append(out, region)
+		}
+	}
+	return out
+}
+
+// How a parsed feature reads on a column: the region's own name, or the two ends of
+// the span it covers.
+label := func(parsed) {
+	if len(parsed.regions) < 2 {
+		return parsed.feature
+	}
+	return parsed.regions[0] + " - " + parsed.regions[len(parsed.regions) - 1]
+}
+
+export {
+	REGIONS: REGIONS,
+	WHOLE: WHOLE,
+	parse: parse,
+	label: label,
+	fillRegions: fillRegions
+}

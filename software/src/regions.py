@@ -56,6 +56,15 @@ BUCKETS = ["H", "KL", "A", "B", "G", "D"]
 BUCKET_TABLE = {"H": "H", "KL": "KL", "A": "KL", "B": "KL", "G": "KL", "D": "KL"}
 
 
+def find_sequence(haystack, needle):
+    """Where `needle` sits in `haystack`, or -1. Case is ignored: a read is always upper
+    case, while a sequence of ours can carry lower-case letters taken from a parent or a
+    germline, and those stand for the same bases."""
+    if not haystack or not needle:
+        return -1
+    return haystack.upper().find(needle.upper())
+
+
 def position_columns(header: List[str]) -> List[str]:
     """ANARCI's CSV carries metadata columns first, then one per position.
 

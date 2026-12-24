@@ -78,7 +78,8 @@ wf.body(func(args) {
 	// The references' region borders, as ANARCI finds them, for the region tables to
 	// start from. Never fails: a reference ANARCI cannot number carries its reason.
 	if !is_undefined(args.references) && len(args.references) > 0 {
-		referenceRegions := refRegions.number(args.references, args.numberingScheme, false)
+		// No imputed regions: the prerun reads the border report, never the overlay.
+		referenceRegions := refRegions.number(args.references, args.numberingScheme, false, [])
 		outputs.referenceRegions = referenceRegions.getFileContent("regions.json")
 	}
 

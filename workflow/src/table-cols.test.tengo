@@ -118,3 +118,43 @@ TestTheReadChartsDrawTheirThresholds := func() {
 	test.isEqual(100, lines.usableLength[0].value)
 	test.isEqual("Minimum length", lines.usableLength[0].label)
 }
+
+SPAN_AND_IMPUTED := {
+	feature: "{FR2Begin:FR4End}",
+	label: "FR2 - FR4",
+	spanColumn: true,
+	imputed: ["FR1", "CDR1", "VDJRegion"]
+}
+
+labelOf := func(settings, name) {
+	for c in settings.columns {
+		if c.spec.name == name {
+			return c.spec.annotations["pl7.app/label"]
+		}
+	}
+	return undefined
+}
+
+// The three tables read the same TSV columns annotate.py writes for a span
+// feature and for a filled domain, so each must declare them.
+TestTheTablesCarryTheSpanAndTheFilledDomain := func() {
+	sequences := sequenceCols.settings(undefined, false, false, false, SPAN_AND_IMPUTED)
+	test.isEqual("FR2 - FR4 aa", labelOf(sequences, "pl7.app/vdj/sequence/aa_span"))
+	test.isEqual("Imputed VDJRegion nt", labelOf(sequences, "pl7.app/vdj/sequence/nt_imputed"))
+	test.isEqual("Imputed nt", labelOf(sequences, "pl7.app/vdj/sequence/imputedNt"))
+
+	pairs := pairCols.settings(["heavy"], false, false, SPAN_AND_IMPUTED)
+	test.isEqual("Heavy FR2 - FR4 aa", labelOf(pairs, "pl7.app/vdj/pair/heavy_aa_span"))
+	test.isEqual("Heavy Imputed VDJRegion aa", labelOf(pairs, "pl7.app/vdj/pair/heavy_aa_imputed"))
+
+	clones := cloneCols.settings(undefined, ["heavy"], false, false, false, [], false, SPAN_AND_IMPUTED)
+	test.isEqual("Heavy FR2 - FR4 nt", labelOf(clones, "pl7.app/vdj/clone/heavy_nt_span"))
+	test.isEqual("Heavy Imputed VDJRegion nt", labelOf(clones, "pl7.app/vdj/clone/heavy_nt_imputed"))
+}
+
+// Whole-domain assembly with no imputation is the default, and it adds nothing.
+TestTheTablesAddNothingByDefault := func() {
+	sequences := sequenceCols.settings(undefined)
+	test.isEqual(undefined, labelOf(sequences, "pl7.app/vdj/sequence/aa_span"))
+	test.isEqual(undefined, labelOf(sequences, "pl7.app/vdj/sequence/nt_imputed"))
+}

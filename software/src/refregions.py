@@ -152,14 +152,51 @@ def _spans(rows, start):
     return out
 
 
-def overlay(borders):
+def _bare(name):
+    """A row's region name without the side prefix an scFv part gives it."""
+    for prefix in SIDE_PREFIX.values():
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def imputed_names(rows, imputed):
+    """The rows to mark imputed, by name.
+
+    A domain row is one whose region the assembling feature leaves out. The bases
+    outside the domains go with the flank next to them: a read that stops inside FR1
+    never reaches what lies before FR1 either, so leaving Upstream required would keep
+    the read rejected for the very gap imputation is meant to cover.
+    """
+    if not imputed:
+        return set()
+    wanted = set(imputed)
+    inner = [r["name"] for r in rows if r["name"] not in (UPSTREAM, DOWNSTREAM, LINKER)]
+    out = {name for name in inner if _bare(name) in wanted}
+    if inner and inner[0] in out:
+        out.add(UPSTREAM)
+    if inner and inner[-1] in out:
+        out.add(DOWNSTREAM)
+    return out
+
+
+def overlay(borders, imputed=()):
     """mitool's `--parent-regions` overlay from `{parentId: {"regions"}}`, rows that
     cover the part from its first base. Empty rows are left out, but still advance
-    nothing: mitool refuses an empty span."""
+    nothing: mitool refuses an empty span.
+
+    A row named in `imputed` is marked so. mitool then drops it from the span a read
+    has to cover and fills it from the parent, in lower case.
+    """
     parents = {}
     for pid, b in borders.items():
         rows = [r for r in b["regions"] if int(r["length"]) > 0]
-        parents[pid] = {"scheme": "vdj", "regions": _spans(rows, 0)}
+        fill = imputed_names(rows, imputed)
+        spans = _spans(rows, 0)
+        for span in spans:
+            if span["name"] in fill:
+                span["imputed"] = True
+        parents[pid] = {"scheme": "vdj", "regions": spans}
     return {"version": 1, "parents": parents}
 
 
