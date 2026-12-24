@@ -2,8 +2,8 @@ exec := import("@platforma-sdk/workflow-tengo:exec")
 
 // MiXCR's align as the block runs it, so every align keeps the same core arguments.
 // `opts`: software (the MiXCR package entry), preset, species, boundary (the right
-// alignment boundary), input ({ name, file }), output, and optionally resources and
-// extra arguments.
+// alignment boundary), input ({ name, file }), output, and optionally rigid, resources
+// and extra arguments.
 align := func(opts) {
 	builder := exec.builder().
 		software(opts.software).
@@ -17,13 +17,26 @@ align := func(opts) {
 		arg("align").
 		arg("-p").arg(opts.preset).
 		arg("--species").arg(opts.species).
-		arg("--rna").
-		arg("--floating-left-alignment-boundary").
-		// The right boundary takes a required value; passing the flag bare makes it
-		// swallow the next argument. `J` for the main align (read cut to the domain),
-		// `C` for the constant align and the nanopore reads (full read ending in the
-		// constant region).
-		arg("--floating-right-alignment-boundary").arg(opts.boundary).
+		arg("--rna")
+	if opts.rigid == true {
+		// MiXCR will not fill a feature from germline across a floating boundary: the
+		// bases past such a boundary may have been cut away by a primer, so it calls
+		// them unknown rather than germline, and every imputed export reads
+		// `region_not_covered`. A pass whose output is to be imputed must be rigid.
+		// Both flags take an optional value, so each is followed by another option.
+		builder.
+			arg("--rigid-left-alignment-boundary").
+			arg("--rigid-right-alignment-boundary")
+	} else {
+		builder.
+			arg("--floating-left-alignment-boundary").
+			// The right boundary takes a required value; passing the flag bare makes it
+			// swallow the next argument. `J` for the main align (read cut to the domain),
+			// `C` for the constant align and the nanopore reads (full read ending in the
+			// constant region).
+			arg("--floating-right-alignment-boundary").arg(opts.boundary)
+	}
+	builder.
 		// Required by the generic presets: their bundle fails validation at align time
 		// without an assembling feature, even though this block runs no assemble step.
 		// CDR3 is the standard choice.

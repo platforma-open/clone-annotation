@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import {
+  ASSEMBLE_CLONES_BY_OPTIONS,
   DEFAULT_NAME,
   defaultQualityThreshold,
   EXPORT_WELLS_OPTIONS,
+  imputationApplies,
   isManyReadsForm,
   NUMBERING_SCHEME_OPTIONS,
   recordCheckKeyFor,
@@ -13,10 +15,12 @@ import {
   PlAlert,
   PlBlockPage,
   PlBtnGhost,
+  PlCheckbox,
   PlDropdown,
   PlEditableTitle,
   PlNumberField,
   PlSlideModal,
+  PlTooltip,
 } from "@platforma-sdk/ui-vue";
 import { computed } from "vue";
 import { useApp } from "./app";
@@ -55,6 +59,19 @@ const checkingFiles = computed(() => recordCheckPending(app.model.data));
 // instead of "Checking" with no end. The upload error names a missing file's path but
 // not a changed file, so the message names neither. Any other error gets one general
 // reason: its raw text can be long and means little to the user.
+// Imputation fills what lies outside the assembling feature, so a feature that is the
+// whole domain leaves it nothing to do and the checkbox is not offered.
+const canImpute = computed(() =>
+  imputationApplies(app.model.data.form, app.model.data.assembleClonesBy),
+);
+
+const imputeGermline = computed({
+  get: () => app.model.data.imputeGermline === true,
+  set: (value: boolean) => {
+    app.model.data.imputeGermline = value;
+  },
+});
+
 const uploadError = computed(() => {
   const message = app.model.outputErrors.recordCheckImports?.message;
   if (message === undefined) return undefined;
@@ -159,6 +176,33 @@ const uploadError = computed(() => {
         pick the one your data and collaborators use.
       </template>
     </PlDropdown>
+
+    <PlDropdown
+      v-model="app.model.data.assembleClonesBy"
+      :options="ASSEMBLE_CLONES_BY_OPTIONS"
+      :required="true"
+      :error="!app.model.data.assembleClonesBy ? 'Assembling feature is required' : undefined"
+      label="Assemble clones by"
+      data-testid="settings-assemble-clones-by"
+    >
+      <template #tooltip>
+        The part two wells must share, letter for letter, to count as one clone. The whole domain is
+        the strictest choice: a well whose read stopped early then becomes a clone of its own. A
+        shorter feature holds such wells together.
+      </template>
+    </PlDropdown>
+
+    <PlCheckbox v-if="canImpute" v-model="imputeGermline">
+      Impute non-covered parts
+      <PlTooltip class="info" position="top">
+        <template #tooltip>
+          Completes the whole domain where the read did not reach it, outside the assembling
+          feature. The letters come from the declared reference where the clone matches one, and
+          from the germline of its V and J genes otherwise. They are written in lower case, because
+          they were not read, and they never take part in clone identity.
+        </template>
+      </PlTooltip>
+    </PlCheckbox>
 
     <PlNumberField
       v-model="app.model.data.qualityThreshold"

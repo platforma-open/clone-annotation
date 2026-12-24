@@ -11,6 +11,8 @@ import csv
 import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from regions import find_sequence
+
 REGION_FIELDS = [("FR1", "fwr1"), ("CDR1", "cdr1"), ("FR2", "fwr2"), ("CDR2", "cdr2"),
                  ("FR3", "fwr3"), ("CDR3", "cdr3"), ("FR4", "fwr4")]
 
@@ -274,14 +276,14 @@ def row(record: Dict[str, object]) -> Dict[str, object]:
         out[name] = nt.get(region, "")
         out["%s_aa" % name] = aa.get(region, "")
 
-    domain_offset = strand.find(domain) if strand and domain else -1
+    domain_offset = find_sequence(strand, domain)
     if domain_offset >= 0:
         for name, (start, end) in region_spans(nt, domain_offset).items():
             out["%s_start" % name] = start
             out["%s_end" % name] = end
 
     read = record.get("read") or ""
-    read_offset = strand.find(read) if strand and read else -1
+    read_offset = find_sequence(strand, read)
     if read_offset >= 0 and domain_offset >= 0:
         found = [a[0] for gene, a in (record.get("alignments") or {}).items()
                  if a and a[0] is not None and not (gene == "D" and no_d)]

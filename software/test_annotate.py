@@ -1783,6 +1783,181 @@ def test_the_cli_writes_the_plate_table_and_the_verdicts():
     check("the dead well is the problem", table[0]["mainProblem"], "Low read quality (1)")
 
 
+# The assembling feature and the filling of a domain the read fell short of.
+
+import annotate  # noqa: E402
+
+OWN = "".join("ACGT"[i % 4] for i in range(60))
+BEFORE = "GGGTTTCCC"
+AFTER = "AAATTTGGGCCC"
+
+
+def test_overhang_reads_both_ends_of_the_source():
+    source = BEFORE + OWN + AFTER
+    check("the source's two ends", annotate.overhang(OWN, source), (BEFORE, AFTER))
+    check("nothing to add", annotate.overhang(OWN, OWN), ("", ""))
+    check("too little shared to place", annotate.overhang(OWN, "TTTT"), ("", ""))
+
+
+def test_a_fill_is_whole_codons():
+    source = "T" + BEFORE + OWN + AFTER + "GG"
+    prefix, suffix = annotate.fill_ends(OWN, source, True, True)
+    check("the odd base is dropped from the outer end", (prefix, suffix), (BEFORE, AFTER))
+
+
+def test_a_fill_can_be_asked_for_one_end_only():
+    source = BEFORE + OWN + AFTER
+    check("5' only", annotate.fill_ends(OWN, source, True, False), (BEFORE, ""))
+    check("3' only", annotate.fill_ends(OWN, source, False, True), ("", AFTER))
+
+
+def test_translation_carries_the_mark_to_the_residue():
+    check("a read codon stays upper case", annotate.translate_marked("ATG"), "M")
+    check("a filled codon turns its residue", annotate.translate_marked("atg"), "m")
+    check("one filled base marks the whole residue", annotate.translate_marked("aTG"), "m")
+    check("both together", annotate.translate_marked("ATGaaa"), "Mk")
+
+
+def _entry(read_id, regions=None, chain=""):
+    """A chain whose own domain is OWN, with mitool's cut of it where `regions` says."""
+    entry = {"readId": read_id, "nt": {WHOLE: OWN}}
+    if regions is not None:
+        entry["parent"] = {"parentId": "P1", "regionsNt": regions}
+    if chain:
+        entry["observedChain"] = chain
+    return entry
+
+
+def _cut(prefix="", suffix="", side=""):
+    """mitool's regions for a domain of OWN, with `prefix` and `suffix` filled from the
+    parent. Only the two flanking regions carry anything; the rest is the read's."""
+    return {side + "FR1": prefix + OWN, side + "FR4": suffix}
+
+
+def test_the_called_domain_joins_the_regions_in_order():
+    entry = _entry("r1", {"FR1": "AAA", "CDR1": "CCC", "FR4": "TTT"})
+    check("FR1 to FR4, skipping what mitool did not write",
+          annotate.called_domain(entry), "AAACCCTTT")
+
+
+def test_an_scfv_call_reads_its_own_side():
+    regions = {"H_FR1": "AAA", "H_FR4": "CCC", "L_FR1": "GGG", "L_FR4": "TTT"}
+    check("the heavy side", annotate.called_domain(_entry("r1", regions, "H")), "AAACCC")
+    check("the light side", annotate.called_domain(_entry("r1", regions, "KL")), "GGGTTT")
+
+
+def test_a_read_with_no_call_has_no_domain():
+    check("no parent, nothing", annotate.called_domain(_entry("r1")), "")
+    check("a call that went into no variant", annotate.called_domain(_entry("r1", {})), "")
+
+
+def test_the_reference_fills_before_the_germline():
+    entry = _entry("r1", _cut(BEFORE.lower(), AFTER.lower()))
+    annotate.impute_domains([entry], {"r1": "ttt" + OWN + "ccc"}, True, True)
+    check("the reference is the source", entry["imputedFrom"], "Reference")
+    check("the domain is completed at both ends",
+          entry["ntImputed"], BEFORE.lower() + OWN + AFTER.lower())
+    check("the filled letters are counted", entry["imputedNt"], len(BEFORE) + len(AFTER))
+
+
+def test_a_letter_the_read_reached_is_not_counted_as_filled():
+    # mitool keeps a base the read covered in upper case even where ANARCI's domain
+    # stopped short of it, so it joins the sequence without joining the count.
+    entry = _entry("r1", _cut("TTT" + BEFORE.lower(), ""))
+    annotate.impute_domains([entry], {}, True, False)
+    check("the read base is kept", entry["ntImputed"], "TTT" + BEFORE.lower() + OWN)
+    check("only the parent letters are counted", entry["imputedNt"], len(BEFORE))
+
+
+def test_the_germline_fills_where_there_is_no_reference():
+    entry = _entry("r1")
+    annotate.impute_domains(
+        [entry], {"r1": BEFORE.lower() + OWN + AFTER.lower()}, True, True)
+    check("the germline is the source", entry["imputedFrom"], "Germline")
+    check("MiXCR's own marking is kept",
+          entry["ntImputed"], BEFORE.lower() + OWN + AFTER.lower())
+
+
+def test_the_imputed_table_drops_a_read_mixcr_could_not_place():
+    folder = pathlib.Path(tempfile.mkdtemp())
+    table = folder / "imputed.tsv"
+    table.write_text("descrsR1\tnSeqImputedVDJRegion\n"
+                     "r1\t%s\nr2\tregion_not_covered\nr3\t\n" % OWN)
+    got = annotate.read_imputed(str(table))
+    check("the read with a sequence is kept", got, {"r1": OWN})
+
+
+def test_the_imputed_table_is_empty_without_a_file():
+    check("no file, no germlines", annotate.read_imputed(None), {})
+
+
+def test_a_chain_with_nothing_to_add_gets_no_imputed_sequence():
+    entry = _entry("r1", _cut())
+    annotate.impute_domains([entry], {"r1": OWN}, True, True)
+    check("no column is written", "ntImputed" in entry, False)
+
+
+# A chain filled from its reference carries the parent's letters in lower case. Every
+# search that puts one of our sequences against a raw read has to see past that.
+def test_a_filled_letter_does_not_hide_a_mixed_peak():
+    reads = [{"bases": "ACGTACGTACGT", "mixed": [2]}]
+    check("the plain domain", annotate.mixed_positions("ACGTACGTACGT", reads), 1)
+    check("the same domain, partly filled",
+          annotate.mixed_positions("acgTACGTACGT", reads), 1)
+
+
+def test_a_filled_letter_does_not_lose_the_flanks():
+    read = "TTT" + "ACGTACGTACGT" + "AA"
+    check("the plain domain", annotate.read_flanks(read, 0, "ACGTACGTACGT"), (3, 2))
+    check("the same domain, partly filled",
+          annotate.read_flanks(read, 0, "acgTACGTACGT"), (3, 2))
+
+
+def test_a_sequence_is_found_whatever_its_case():
+    from regions import find_sequence
+    check("found past the marks", find_sequence("TTTACGTAA", "acgt"), 3)
+    check("absent is still -1", find_sequence("TTTACGTAA", "gggg"), -1)
+    check("nothing to look for", find_sequence("TTTACGTAA", ""), -1)
+    check("nowhere to look", find_sequence("", "ACGT"), -1)
+
+
+def test_the_span_joins_its_regions_in_order():
+    entry = {"nt": {"FR2": "AAA", "CDR2": "CCC", "FR3": "GGG", "CDR3": "TTT"}}
+    check("the regions in the order given",
+          annotate.assembled(entry, "nt", ["FR2", "CDR2", "FR3", "CDR3"]), "AAACCCGGGTTT")
+    check("a region the chain never reached is skipped",
+          annotate.assembled(entry, "nt", ["FR1", "FR2"]), "AAA")
+
+
+def test_a_numbered_chain_is_keyed_on_the_feature_itself():
+    entry = {"nt": {WHOLE: "AAACCCGGG", "FR1": "AAA", "CDR1": "CCC", "FR2": "GGG",
+                    "CDR2": "x", "FR3": "x", "CDR3": "x", "FR4": "x"}}
+    check("the span wins where the chain carries it",
+          annotate.assembled(entry, "nt", ["FR1", "CDR1"]), "AAACCC")
+
+
+def test_identity_follows_the_assembling_feature():
+    pairing = {
+        "heavy": {"nt": {WHOLE: "AAACCC", "CDR3": "CCC"}},
+        "light": {"nt": {WHOLE: "GGGTTT", "CDR3": "TTT"}},
+    }
+    other = {
+        "heavy": {"nt": {WHOLE: "AAGCCC", "CDR3": "CCC"}},
+        "light": {"nt": {WHOLE: "GGGTTT", "CDR3": "TTT"}},
+    }
+    whole = (annotate.variant_key_of(pairing, regions=(WHOLE,)),
+             annotate.variant_key_of(other, regions=(WHOLE,)))
+    check("one base apart is two clones by the whole domain", whole[0] == whole[1], False)
+    cdr3 = (annotate.variant_key_of(pairing, regions=("CDR3",)),
+            annotate.variant_key_of(other, regions=("CDR3",)))
+    check("and one clone by CDR3", cdr3[0] == cdr3[1], True)
+
+
+def test_an_empty_pairing_has_no_key():
+    check("nothing read, no key",
+          annotate.variant_key_of({"heavy": {}, "light": {}}, regions=(WHOLE,)), None)
+
+
 for name, fn in sorted(globals().items()):
     if name.startswith("test_"):
         fn()

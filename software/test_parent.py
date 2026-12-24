@@ -150,12 +150,26 @@ class StateMatrixTest(unittest.TestCase):
 
 
 FEATURES = ["VDJRegion", "FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
+REGION_ORDER = ["FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
+
+
+REGION_NT = {"FR1": "GAG", "CDR1": "GTG", "FR2": "CAG", "CDR2": "CTG",
+             "FR3": "GAG", "CDR3": "TCT", "FR4": "GGG"}
+REGION_AA = {"FR1": "E", "CDR1": "V", "FR2": "Q", "CDR2": "L", "FR3": "E",
+             "CDR3": "S", "FR4": "G"}
 
 
 def filled(parent_id="L1|VH", **over):
-    base = dict(call(parent_id, "k1", aa="aa1"), ntSequence="GAGGTGCAG", aaSequence="EVQ")
+    base = dict(call(parent_id, "k1", aa="aa1"),
+                ntSequence="".join(REGION_NT[r] for r in annotate_regions()),
+                aaSequence="".join(REGION_AA[r] for r in annotate_regions()),
+                regionsNt=dict(REGION_NT), regionsAa=dict(REGION_AA))
     entry = {"parent": {**base, **over}}
     return entry, parent.fill_from_reference(entry, FEATURES, "VDJRegion", "Annotated")
+
+
+def annotate_regions():
+    return [f for f in FEATURES if f != "VDJRegion"]
 
 
 class FillFromReferenceTest(unittest.TestCase):
@@ -164,9 +178,10 @@ class FillFromReferenceTest(unittest.TestCase):
         self.assertTrue(done)
         self.assertEqual(entry["observedChain"], "H")
         self.assertEqual(entry["status"], parent.FROM_REFERENCE)
-        self.assertEqual(entry["nt"]["VDJRegion"], "GAGGTGCAG")
-        self.assertEqual(entry["aa"]["VDJRegion"], "EVQ")
-        self.assertEqual(entry["nt"]["CDR3"], "")
+        self.assertEqual(entry["nt"]["VDJRegion"], "GAGGTGCAGCTGGAGTCTGGG")
+        self.assertEqual(entry["aa"]["VDJRegion"], "EVQLESG")
+        self.assertEqual(entry["nt"]["CDR3"], "TCT")
+        self.assertEqual(entry["cdr3LenAa"], 1)
         self.assertEqual((entry["productive"], entry["stopRegion"]), ("yes", ""))
 
     def test_a_vl_call_is_a_light_chain(self):
@@ -177,7 +192,7 @@ class FillFromReferenceTest(unittest.TestCase):
     def test_a_frame_shift_or_a_stop_is_not_productive(self):
         entry, _ = filled(frameShift=True)
         self.assertEqual((entry["productive"], entry["stopRegion"]), ("no", "VDJRegion"))
-        entry, _ = filled(aaSequence="EV*")
+        entry, _ = filled(regionsAa=dict(REGION_AA, CDR3="*"))
         self.assertEqual(entry["productive"], "no")
 
     def test_an_scfv_call_cannot_stand_in_for_one_chain(self):
@@ -185,19 +200,35 @@ class FillFromReferenceTest(unittest.TestCase):
         self.assertFalse(done)
         self.assertNotIn("observedChain", entry)
 
-    def test_a_domain_cut_short_keeps_fr1_to_fr3_and_takes_the_rest_from_the_reference(self):
+    def test_a_domain_cut_short_takes_every_region_from_the_reference(self):
         aa = dict.fromkeys(FEATURES, "")
         aa.update(VDJRegion="EVQLAR", FR1="EVQ", FR3="L", CDR3="AR")
         entry = {"observedChain": "H", "status": "Annotated", "domainComplete": False,
                  "aa": aa, "nt": dict(aa), "cdr3LenAa": 2, "germlineNt": "GAG",
-                 "parent": dict(call("L1|VH", "k1"), ntSequence="GAGGTGCAG", aaSequence="EVQ")}
+                 "parent": dict(call("L1|VH", "k1"), ntSequence="GAGGTGCAG",
+                                aaSequence="EVQ", regionsNt=dict(REGION_NT),
+                                regionsAa=dict(REGION_AA))}
         self.assertTrue(parent.fill_from_reference(entry, FEATURES, "VDJRegion", "Annotated"))
-        self.assertEqual(entry["aa"]["VDJRegion"], "EVQ")
-        self.assertEqual((entry["aa"]["FR1"], entry["aa"]["FR3"]), ("EVQ", "L"))
-        self.assertEqual((entry["aa"]["CDR3"], entry["aa"]["FR4"]), ("", ""))
-        self.assertNotIn("cdr3LenAa", entry)
+        self.assertEqual(entry["aa"]["VDJRegion"], "EVQLESG")
+        self.assertEqual((entry["aa"]["FR1"], entry["aa"]["CDR3"]), ("E", "S"))
         self.assertNotIn("germlineNt", entry)
         self.assertEqual(entry["status"], parent.FROM_REFERENCE)
+
+    def test_a_call_missing_a_region_leaves_the_chain_alone(self):
+        """Half a domain would key the clone on a fragment, merging antibodies that
+        differ only past the regions the call did carry."""
+        aa = dict.fromkeys(FEATURES, "")
+        aa.update(VDJRegion="EVQLAR", FR1="EVQ")
+        entry = {"observedChain": "H", "status": "Annotated", "domainComplete": False,
+                 "aa": aa, "nt": dict(aa), "cdr3LenAa": 2,
+                 "parent": dict(call("L1|VH", "k1"), ntSequence="GAGGTGCAG",
+                                aaSequence="EVQ",
+                                regionsNt=dict(REGION_NT, CDR3=""),
+                                regionsAa=dict(REGION_AA, CDR3=""))}
+        self.assertFalse(parent.fill_from_reference(entry, FEATURES, "VDJRegion", "Annotated"))
+        self.assertEqual(entry["status"], "Annotated")
+        self.assertEqual(entry["aa"]["FR1"], "EVQ")
+        self.assertEqual(entry["cdr3LenAa"], 2)
 
     def test_a_whole_domain_or_a_call_on_the_other_side_is_left_alone(self):
         entry = {"observedChain": "H", "status": "Annotated", "domainComplete": True,
@@ -243,12 +274,19 @@ class AnnotateWithReferenceTest(unittest.TestCase):
                 ["0", "InVariant", "L1|VH", "k1", "forward", "aa1"],
                 ["1", "InVariant", "L1|VL", "k2", "forward", "aa2"],
             ])
-            write_tsv(d / "nt.tsv", VARIANT_HEADER + ["ntSequence", "frameShift"], [
-                ["k1", "L1|VH", "SA10C", "1", "GAGGTGCAGCTGGTGGAGTCTGGGGGAGGC", "false"],
-                ["k2", "L1|VL", "", "0", "GACATCCAG", "false"],
+            nt_regions = ["GAG", "GTG", "CAG", "CTG", "GTG", "GAG", "TCTGGGGGAGGC"]
+            aa_regions = ["E", "V", "Q", "L", "V", "E", "SGGG"]
+            write_tsv(d / "nt.tsv",
+                      VARIANT_HEADER + ["ntSequence", "frameShift"]
+                      + ["nSeq" + r for r in REGION_ORDER], [
+                ["k1", "L1|VH", "SA10C", "1", "GAGGTGCAGCTGGTGGAGTCTGGGGGAGGC", "false"]
+                + nt_regions,
+                ["k2", "L1|VL", "", "0", "GACATCCAG", "false"] + [""] * len(REGION_ORDER),
             ])
-            write_tsv(d / "aa.tsv", AA_HEADER + ["aaSequence"], [
-                ["aa1", "L1|VH", "SV4L", "1", "EVQL"], ["aa2", "L1|VL", "", "0", "DIQ"],
+            write_tsv(d / "aa.tsv",
+                      AA_HEADER + ["aaSequence"] + ["aaSeq" + r for r in REGION_ORDER], [
+                ["aa1", "L1|VH", "SV4L", "1", "EVQL"] + aa_regions,
+                ["aa2", "L1|VL", "", "0", "DIQ"] + [""] * len(REGION_ORDER),
             ])
             write_tsv(d / "sm.tsv", ["variantKey", "parentId", "position", "state"],
                       [["aa1", "L1|VH", "1", "E"]])
@@ -279,7 +317,7 @@ class AnnotateWithReferenceTest(unittest.TestCase):
             rows = list(csv.DictReader((d / "clones.tsv").read_text().splitlines(), delimiter="\t"))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["heavy_regionStatus"], parent.FROM_REFERENCE)
-            self.assertEqual(rows[0]["heavy_aa_VDJRegion"], "EVQL")
+            self.assertEqual(rows[0]["heavy_aa_VDJRegion"], "EVQLVESGGG")
             # The clone column the viewer reads shows the reference in the germline slot.
             self.assertEqual(rows[0]["heavy_germlineNt"], heavy["nt"]["VDJRegion"])
             self.assertEqual(rows[0]["heavy_parent_lead"], "L1")
@@ -347,6 +385,30 @@ class ReferenceRegionsTest(unittest.TestCase):
                          [("FR1", 0, 6), ("CDR3", 6, 15)])
         self.assertEqual([(c["name"], c["begin"], c["end"]) for c in regions[1]["children"]],
                          [("Graft", 6, 12), ("Rest", 12, 15)])
+
+    def test_an_imputed_region_takes_the_flank_beyond_it(self):
+        import refregions
+        rows = [{"name": "Upstream", "length": 9}, {"name": "FR1", "length": 6},
+                {"name": "CDR3", "length": 9}, {"name": "FR4", "length": 6},
+                {"name": "Downstream", "length": 9}]
+        got = refregions.overlay({"L1|VH": {"regions": rows}}, ["FR1"])
+        marked = [r["name"] for r in got["parents"]["L1|VH"]["regions"] if r.get("imputed")]
+        self.assertEqual(marked, ["Upstream", "FR1"])
+
+    def test_an_scfv_part_is_marked_on_both_sides(self):
+        import refregions
+        rows = [{"name": "H_FR1", "length": 6}, {"name": "H_FR4", "length": 6},
+                {"name": "Linker", "length": 9}, {"name": "L_FR1", "length": 6},
+                {"name": "L_FR4", "length": 6}]
+        got = refregions.overlay({"L1|scFv": {"regions": rows}}, ["FR1", "FR4"])
+        marked = [r["name"] for r in got["parents"]["L1|scFv"]["regions"] if r.get("imputed")]
+        self.assertEqual(marked, ["H_FR1", "H_FR4", "L_FR1", "L_FR4"])
+
+    def test_an_overlay_with_nothing_imputed_carries_no_flag(self):
+        import refregions
+        rows = [{"name": "FR1", "length": 6}, {"name": "FR4", "length": 6}]
+        got = refregions.overlay({"L1|VH": {"regions": rows}})
+        self.assertEqual([r for r in got["parents"]["L1|VH"]["regions"] if "imputed" in r], [])
 
     def test_sub_regions_take_the_side_of_their_part_or_scfv_row(self):
         import refregions

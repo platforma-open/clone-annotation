@@ -19,6 +19,8 @@ PAIRED_DOMAIN := { IGHeavy: "A", IGLight: "B" }
 RECEPTOR := "IG"
 
 FEATURES := ["VDJRegion", "FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
+WHOLE := "VDJRegion"
+WHOLE_FEATURE := { feature: WHOLE, label: WHOLE, spanColumn: false, imputed: [] }
 ALPHABETS := { aa: "aminoacid", nt: "nucleotide" }
 GENES := [
 	{ gene: "vGene", hit: "vHit", reference: "VGene", label: "V" },
@@ -99,6 +101,9 @@ keyAxis := func(blockId, ...opts) {
 	if len(opts) > 1 && !is_undefined(opts[1]) && opts[1] != "" {
 		pairing = opts[1]
 	}
+	// The gene feature the key hashes. A run that assembles by another feature
+	// produces keys of its own, which must not join the keys of this one.
+	feature := len(opts) > 2 && !is_undefined(opts[2]) && opts[2] != "" ? opts[2] : "VDJRegion"
 	return {
 		column: "variantKey",
 		naRegex: "",
@@ -108,7 +113,8 @@ keyAxis := func(blockId, ...opts) {
 			domain: {
 				"pl7.app/blockId": blockId,
 				"pl7.app/modality": "vdj",
-				// The key hashes the VDJRegion of both chains, on the set's own alphabet.
+				// The key hashes the assembling feature of both chains, on the set's
+				// own alphabet.
 				"pl7.app/alphabet": aminoAcid ? "aminoacid" : "nucleotide",
 				"pl7.app/identitySource": "derived",
 				"pl7.app/vdj/receptor": RECEPTOR,
@@ -117,7 +123,7 @@ keyAxis := func(blockId, ...opts) {
 				// The key always hashes a heavy and a light slot (one may be empty),
 				// so the axis is a Heavy+Light receptor key whatever sides a run holds.
 				"pl7.app/vdj/receptorChains": "Heavy+Light",
-				"pl7.app/vdj/identityComponents": "VDJRegion~;VDJRegion~",
+				"pl7.app/vdj/identityComponents": feature + "~;" + feature + "~",
 				// Kept until consumers read the keys above: clonotype-space, cdr3-spectratype
 				// and vj-gene-usage tell an antibody variantKey axis apart by this key.
 				"pl7.app/vdj/clonotypingRunId": blockId
@@ -153,6 +159,8 @@ sampleAxis := func(blockId, ...opts) {
 // expects the cysteine at the start of CDR3, where only MiXCR's CDR3 has it.
 sequenceColumns := func(scheme, chains, ...opts) {
 	aminoAcid := len(opts) > 0 && opts[0] == true
+	// What the run assembles clones by, as { feature, label, spanColumn, imputed }.
+	feature := len(opts) > 1 && !is_undefined(opts[1]) ? opts[1] : WHOLE_FEATURE
 	columns := []
 	priority := 46900
 	for chain in chains {
@@ -162,9 +170,9 @@ sequenceColumns := func(scheme, chains, ...opts) {
 				if aminoAcid && short == "nt" {
 					continue
 				}
-				// The whole domain in amino acids is what a reader means by
-				// "the sequence", so it is the one marked as such.
-				main := f == "VDJRegion" && short == "aa"
+				// What a reader means by "the sequence" is the feature the run
+				// assembled clones by, in amino acids.
+				main := f == feature.feature && short == "aa"
 				extra := {
 					"pl7.app/label": LABEL[chain] + " " + f + " " + short,
 					"pl7.app/table/fontFamily": "monospace"
@@ -190,6 +198,68 @@ sequenceColumns := func(scheme, chains, ...opts) {
 						domain: domain,
 						annotations: a(string(priority),
 							main || f == "CDR3" ? "default" : "optional", extra)
+					}
+				})
+				priority = priority - 10
+			}
+		}
+
+		// A feature spanning several regions has no column of its own above, so it
+		// gets one here, and it is then the chain's main sequence.
+		if feature.spanColumn == true {
+			for short, alphabet in ALPHABETS {
+				if aminoAcid && short == "nt" {
+					continue
+				}
+				main := short == "aa"
+				extra := {
+					"pl7.app/label": LABEL[chain] + " " + feature.label + " " + short,
+					"pl7.app/table/fontFamily": "monospace",
+					"pl7.app/vdj/numberingSchema": scheme
+				}
+				if main {
+					extra["pl7.app/vdj/isMainSequence"] = "true"
+					extra["pl7.app/vdj/isAssemblingFeature"] = "true"
+				}
+				columns = append(columns, {
+					column: SIDE[chain] + "_" + short + "_span",
+					allowNA: true,
+					spec: {
+						name: "pl7.app/vdj/sequence",
+						valueType: "String",
+						domain: maps.merge({
+							"pl7.app/alphabet": alphabet,
+							"pl7.app/vdj/feature": feature.feature,
+							"pl7.app/vdj/numberingSchema": scheme
+						}, chainDomain(chain)),
+						annotations: a(string(priority), main ? "default" : "optional", extra)
+					}
+				})
+				priority = priority - 10
+			}
+		}
+
+		// The whole domain with its uncovered ends filled from reference or
+		// germline. `imputed` in the domain keeps it apart from the observed
+		// VDJRegion column, which shares every other identity key with it.
+		if len(feature.imputed) > 0 {
+			for short, alphabet in ALPHABETS {
+				columns = append(columns, {
+					column: SIDE[chain] + "_" + short + "_imputed",
+					allowNA: true,
+					spec: {
+						name: "pl7.app/vdj/sequence",
+						valueType: "String",
+						domain: maps.merge({
+							"pl7.app/alphabet": alphabet,
+							"pl7.app/vdj/feature": WHOLE,
+							"pl7.app/vdj/imputed": "true"
+						}, chainDomain(chain)),
+						annotations: a(string(priority), "optional", {
+							"pl7.app/label": LABEL[chain] + " Imputed " + WHOLE + " " + short,
+							"pl7.app/table/fontFamily": "monospace",
+							"pl7.app/vdj/imputed": "true"
+						})
 					}
 				})
 				priority = priority - 10
@@ -688,9 +758,10 @@ subRegionColumns := func(chains, subRegions) {
 // the profiler's shape with the clone as the variant.
 stateMatrixSettings := func(blockId, ...opts) {
 	pairing := len(opts) > 0 ? opts[0] : undefined
+	feature := len(opts) > 1 ? opts[1] : undefined
 	return {
 		axes: [
-			keyAxis(blockId, false, pairing),
+			keyAxis(blockId, false, pairing, feature),
 			{
 				column: "parentId",
 				naRegex: "",
@@ -749,6 +820,8 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	withParent := len(opts) > 3 && opts[3] == true
 	subRegions := len(opts) > 4 && !is_undefined(opts[4]) ? opts[4] : []
 	manyReads := len(opts) > 5 && opts[5] == true
+	// What the run assembles clones by, as { feature, label, spanColumn, imputed }.
+	feature := len(opts) > 6 && !is_undefined(opts[6]) ? opts[6] : WHOLE_FEATURE
 	chains := CHAINS
 	if !is_undefined(sides) {
 		chains = []
@@ -757,7 +830,7 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 		}
 	}
 	columns := [cloneIdColumn(), wellsColumn(nameId), pairingColumn()]
-	columns = addAll(columns, sequenceColumns(scheme, chains, aminoAcid))
+	columns = addAll(columns, sequenceColumns(scheme, chains, aminoAcid, feature))
 	// The gene, germline, flank and segment columns all come from MiXCR, which
 	// does not run for an amino-acid set: no nucleotide, no germline (R31).
 	if !aminoAcid {
@@ -776,7 +849,7 @@ variantSettings := func(blockId, properties, scheme, sides, ...opts) {
 	}
 	columns = addAll(columns, propertyColumns(properties))
 	return {
-		axes: [keyAxis(blockId, aminoAcid, pairing)],
+		axes: [keyAxis(blockId, aminoAcid, pairing, feature.feature)],
 		columns: columns,
 		storageFormat: "Parquet",
 		partitionKeyLength: 0
@@ -790,8 +863,9 @@ abundanceSettings := func(blockId, ...opts) {
 	nameId := len(opts) > 0 && opts[0] == true
 	aminoAcid := len(opts) > 1 && opts[1] == true
 	pairing := len(opts) > 2 ? opts[2] : undefined
+	feature := len(opts) > 3 ? opts[3] : undefined
 	return {
-		axes: [sampleAxis(blockId, nameId), keyAxis(blockId, aminoAcid, pairing)],
+		axes: [sampleAxis(blockId, nameId), keyAxis(blockId, aminoAcid, pairing, feature)],
 		columns: [abundanceColumn(nameId)],
 		storageFormat: "Parquet",
 		partitionKeyLength: 1
@@ -819,13 +893,14 @@ datasetTrace := func(blockId, label) {
 traceFileColumn := func(blockId, side, ...opts) {
 	aminoAcid := len(opts) > 0 && opts[0] == true
 	pairing := len(opts) > 1 ? opts[1] : undefined
+	feature := len(opts) > 2 ? opts[2] : undefined
 	chain := side == "heavy" ? "IGHeavy" : "IGLight"
 	return {
 		kind: "PColumn",
 		name: "pl7.app/vdj/sequence/traceFile",
 		valueType: "File",
 		domain: maps.merge({ "pl7.app/fileExtension": "ab1" }, chainDomain(chain)),
-		axesSpec: [keyAxis(blockId, aminoAcid, pairing).spec],
+		axesSpec: [keyAxis(blockId, aminoAcid, pairing, feature).spec],
 		annotations: {
 			"pl7.app/label": LABEL[chain] + " Trace File",
 			"pl7.app/hideDataFromUi": "true"

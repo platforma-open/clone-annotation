@@ -40,7 +40,6 @@ LEADS_DISAGREE = "Chains match different references"
 # or stopped before FR4.
 FROM_REFERENCE = "From reference"
 # Regions ANARCI numbers before it reaches the place it stops on a long insert.
-KEPT_REGIONS = ("FR1", "CDR1", "FR2", "CDR2", "FR3")
 # The chain class a single-chain reference part stands for. An scFv part is both
 # chains in one sequence, so it cannot stand in for one.
 PART_CHAIN = {"VH": "H", "VL": "KL"}
@@ -175,13 +174,12 @@ def fill_from_reference(entry, features, whole, numbered):
     Two cases: ANARCI found no domain, or it numbered one (status `numbered`) but
     stopped before FR4, as it does on a long CDR insert. Either way the read must
     have gone into a variant of a VH or VL reference, on the same side ANARCI saw,
-    if it saw one. Since mitool only calls a read that covers its whole reference,
-    the read's span over the reference is the domain. When the reference has region
-    borders, mitool cut the read along them and every region comes from that, the
-    domain being FR1 to FR4. Without borders the domain is the whole span (the
-    `whole` region, and so the clone key); FR1 to FR3 are kept where ANARCI numbered
-    them, and CDR3 and FR4 are left empty. A domain that shifts the frame or holds a
-    stop is not productive. Returns whether the chain was filled.
+    if it saw one. mitool calls a read that covers the parent's required span, and cuts
+    it along the reference's region borders, so the domain is FR1 to FR4. Where the run
+    imputes, those regions carry the parent's letters in lower case for the positions the
+    read missed. A chain whose call is missing a region is left alone: half a domain
+    would key the clone on a fragment. A domain that shifts the frame or holds a stop is
+    not productive. Returns whether the chain was filled.
     """
     call = entry.get("parent")
     if not call or call.get("status") != IN_VARIANT or not call.get("ntSequence"):
@@ -196,24 +194,19 @@ def fill_from_reference(entry, features, whole, numbered):
     regions = [f for f in features if f != whole]
     by_ref_nt = call.get("regionsNt") or {}
     by_ref_aa = call.get("regionsAa") or {}
+    if not all(by_ref_nt.get(r) for r in regions):
+        return False
     # Lengths and viewer tracks laid on the numbered domain no longer line up with it.
     for cut in ("cdr3LenAa", "cdr3LenNt", "segmentsNt", "germlineNt", "germlineAa"):
         entry.pop(cut, None)
-    if all(by_ref_nt.get(r) for r in regions):
-        nt = {r: by_ref_nt[r] for r in regions}
-        aa = {r: by_ref_aa.get(r, "") for r in regions}
-        nt[whole] = "".join(nt[r] for r in regions)
-        aa[whole] = ("".join(aa[r] for r in regions) if all(aa.values())
-                     else call.get("aaSequence", ""))
-        if aa["CDR3"]:
-            entry["cdr3LenAa"] = len(aa["CDR3"])
-        entry["cdr3LenNt"] = len(nt["CDR3"])
-    else:
-        keep = set(KEPT_REGIONS) if observed else set()
-        nt = {f: (entry.get("nt") or {}).get(f, "") if f in keep else "" for f in features}
-        aa = {f: (entry.get("aa") or {}).get(f, "") if f in keep else "" for f in features}
-        nt[whole] = call["ntSequence"]
-        aa[whole] = call.get("aaSequence", "")
+    nt = {r: by_ref_nt[r] for r in regions}
+    aa = {r: by_ref_aa.get(r, "") for r in regions}
+    nt[whole] = "".join(nt[r] for r in regions)
+    aa[whole] = ("".join(aa[r] for r in regions) if all(aa.values())
+                 else call.get("aaSequence", ""))
+    if aa["CDR3"]:
+        entry["cdr3LenAa"] = len(aa["CDR3"])
+    entry["cdr3LenNt"] = len(nt["CDR3"])
     stop = call.get("frameShift") or "*" in aa[whole] or not aa[whole]
     entry.update({
         "observedChain": chain,
@@ -341,6 +334,9 @@ def main(argv=None):
     regs.add_argument("--out_report", help="Borders or the error, by parent id")
     regs.add_argument("--out_overlay")
     regs.add_argument("--out_subregions")
+    regs.add_argument("--imputed-regions", default="",
+                      help="The regions outside the assembling feature; mitool stops "
+                           "requiring reads to cover them and fills them from the parent")
     regs.add_argument("--strict", action="store_true",
                       help="Stop when a reference cannot be numbered to FR4")
     args = p.parse_args(argv)
@@ -374,7 +370,9 @@ def regions_command(args):
         return 1
     usable = {pid: b for pid, b in borders.items() if "error" not in b}
     if args.out_overlay:
-        pathlib.Path(args.out_overlay).write_text(json.dumps(refregions.overlay(usable)))
+        imputed = [r for r in args.imputed_regions.split(",") if r]
+        pathlib.Path(args.out_overlay).write_text(
+            json.dumps(refregions.overlay(usable, imputed)))
     if args.out_subregions:
         pathlib.Path(args.out_subregions).write_text(json.dumps(refregions.subregions(usable)))
     return 0

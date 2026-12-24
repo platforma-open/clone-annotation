@@ -1,0 +1,63 @@
+test := import("@platforma-sdk/workflow-tengo:test")
+features := import(":features")
+
+TestWholeDomainIsTheDefault := func() {
+	for value in [undefined, "", "VDJRegion", "FR1_TO_FR4", "{FR1Begin:FR4End}"] {
+		parsed := features.parse(value)
+		test.isEqual("VDJRegion", parsed.feature)
+		test.isEqual(features.REGIONS, parsed.regions)
+		test.isEqual([], parsed.imputed)
+		test.isEqual(false, parsed.isSpan)
+	}
+}
+
+TestCdr3AloneFillsNothing := func() {
+	parsed := features.parse("CDR3")
+	test.isEqual("CDR3", parsed.feature)
+	test.isEqual(["CDR3"], parsed.regions)
+	test.isEqual([], parsed.imputed)
+	test.isEqual(false, parsed.isSpan)
+}
+
+TestSpanEndingAtFr4 := func() {
+	parsed := features.parse("FR2_TO_FR4")
+	test.isEqual("FR2_TO_FR4", parsed.feature)
+	test.isEqual(["FR2", "CDR2", "FR3", "CDR3", "FR4"], parsed.regions)
+	test.isEqual(["FR1", "CDR1", "VDJRegion"], parsed.imputed)
+	test.isEqual(true, parsed.isSpan)
+}
+
+TestSpanEndingAtCdr3 := func() {
+	parsed := features.parse("{CDR1Begin:CDR3End}")
+	test.isEqual("{CDR1Begin:CDR3End}", parsed.feature)
+	test.isEqual(["CDR1", "FR2", "CDR2", "FR3", "CDR3"], parsed.regions)
+	test.isEqual(["FR1", "FR4", "VDJRegion"], parsed.imputed)
+	test.isEqual(true, parsed.isSpan)
+}
+
+TestEveryOfferedValueParses := func() {
+	for value in ["CDR3", "VDJRegion", "CDR1_TO_FR4", "FR2_TO_FR4", "CDR2_TO_FR4",
+		"FR3_TO_FR4", "CDR3_TO_FR4", "{FR1Begin:CDR3End}", "{CDR1Begin:CDR3End}",
+		"{FR2Begin:CDR3End}", "{CDR2Begin:CDR3End}", "{FR3Begin:CDR3End}"] {
+		parsed := features.parse(value)
+		test.isTrue(len(parsed.regions) > 0)
+		// The span's own regions are never filled: they are what was read.
+		for r in parsed.regions {
+			for i in parsed.imputed {
+				test.isTrue(r != i)
+			}
+		}
+	}
+}
+
+TestSingleRegionSpanNeedsNoColumnOfItsOwn := func() {
+	parsed := features.parse("CDR3_TO_FR4")
+	test.isEqual(["CDR3", "FR4"], parsed.regions)
+	test.isEqual(true, parsed.isSpan)
+	test.isEqual(["FR1", "CDR1", "FR2", "CDR2", "FR3", "VDJRegion"], parsed.imputed)
+}
+TestFillRegionsLeavesOutTheWholeDomain := func() {
+	test.isEqual(["FR1", "FR4"], features.fillRegions(features.parse("{CDR1Begin:CDR3End}")))
+	test.isEqual([], features.fillRegions(features.parse("VDJRegion")))
+}
+

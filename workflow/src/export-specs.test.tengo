@@ -405,3 +405,97 @@ TestTheMismatchTrackIsRelabelledWhenReferencesAreDeclared := func() {
 	test.isEqual("Heavy Germline nt", labelOf(plain))
 	test.isEqual("Heavy Germline / Reference nt", labelOf(withRef))
 }
+
+SPAN_FEATURE := {
+	feature: "{FR2Begin:FR4End}",
+	label: "FR2 - FR4",
+	spanColumn: true,
+	imputed: ["FR1", "CDR1", "VDJRegion"]
+}
+CDR3_FEATURE := { feature: "CDR3", label: "CDR3", spanColumn: false, imputed: [] }
+
+// The feature is the eleventh positional argument of variantSettings.
+withFeature := func(feature) {
+	return exportSpecs.variantSettings(
+		"blk", undefined, "imgt", undefined, false, false, undefined, false, [], false, feature)
+}
+
+mainSequences := func(settings) {
+	found := []
+	for c in settings.columns {
+		if c.spec.annotations["pl7.app/vdj/isMainSequence"] == "true" {
+			found = append(found, c.column)
+		}
+	}
+	return found
+}
+
+TestTheKeyAxisFollowsTheAssemblingFeature := func() {
+	domain := withFeature(SPAN_FEATURE).axes[0].spec.domain
+	test.isEqual("{FR2Begin:FR4End}~;{FR2Begin:FR4End}~", domain["pl7.app/vdj/identityComponents"])
+}
+
+// A key built from another feature is another key, so the three frames must still
+// agree on the axis they share.
+TestEveryFrameSharesTheKeyAxisForASpanFeature := func() {
+	variant := withFeature(SPAN_FEATURE).axes[0].spec
+	abundance := exportSpecs.abundanceSettings("blk", false, false, undefined, SPAN_FEATURE.feature).axes[1].spec
+	trace := exportSpecs.traceFileColumn("blk", "heavy", false, undefined, SPAN_FEATURE.feature).axesSpec[0]
+	test.isEqual(variant.domain, abundance.domain)
+	test.isEqual(variant.domain, trace.domain)
+}
+
+TestASpanFeatureGetsASequenceColumnOfItsOwn := func() {
+	s := withFeature(SPAN_FEATURE)
+	test.isEqual(["heavy_aa_span", "light_aa_span"], mainSequences(s))
+	for c in s.columns {
+		if c.column == "heavy_aa_span" {
+			test.isEqual("{FR2Begin:FR4End}", c.spec.domain["pl7.app/vdj/feature"])
+			test.isEqual("imgt", c.spec.domain["pl7.app/vdj/numberingSchema"])
+			test.isEqual("Heavy FR2 - FR4 aa", c.spec.annotations["pl7.app/label"])
+			test.isEqual("true", c.spec.annotations["pl7.app/vdj/isAssemblingFeature"])
+		}
+	}
+}
+
+TestASingleRegionFeatureIsMarkedOnItsOwnColumn := func() {
+	s := withFeature(CDR3_FEATURE)
+	test.isEqual(["heavy_aa_CDR3", "light_aa_CDR3"], mainSequences(s))
+	test.isEqual(SEQUENCE_COLUMNS, countOf(s, "pl7.app/vdj/sequence"))
+}
+
+TestTheWholeDomainIsMarkedByDefault := func() {
+	s := exportSpecs.variantSettings("blk", undefined, "imgt", undefined)
+	test.isEqual(["heavy_aa_VDJRegion", "light_aa_VDJRegion"], mainSequences(s))
+}
+
+// The imputed sequence and the observed one share a name, a feature and a chain.
+// Only `imputed` in the domain tells them apart, and without it the empty one
+// would stand in for the full one wherever a consumer matches the pair.
+TestAnImputedColumnStandsApartFromTheObservedOne := func() {
+	s := withFeature(SPAN_FEATURE)
+	observed := undefined
+	imputed := undefined
+	for c in s.columns {
+		if c.column == "heavy_nt_VDJRegion" {
+			observed = c
+		}
+		if c.column == "heavy_nt_imputed" {
+			imputed = c
+		}
+	}
+	test.isEqual(false, is_undefined(observed))
+	test.isEqual(false, is_undefined(imputed))
+	test.isEqual(observed.spec.name, imputed.spec.name)
+	test.isEqual("VDJRegion", imputed.spec.domain["pl7.app/vdj/feature"])
+	test.isEqual("true", imputed.spec.domain["pl7.app/vdj/imputed"])
+	test.isEqual(true, is_undefined(observed.spec.domain["pl7.app/vdj/imputed"]))
+	test.isEqual("Heavy Imputed VDJRegion nt", imputed.spec.annotations["pl7.app/label"])
+}
+
+TestNoImputedColumnWithoutImputation := func() {
+	s := withFeature(CDR3_FEATURE)
+	for c in s.columns {
+		test.isEqual(true, is_undefined(c.spec.domain["pl7.app/vdj/imputed"]))
+	}
+}

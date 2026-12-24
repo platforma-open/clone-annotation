@@ -69,7 +69,8 @@ self.body(func(inputs) {
 	for side in ["heavy", "light"] {
 		frame.add(side + "_trace_file",
 			trace.inject(exportSpecs.traceFileColumn(
-				inputs.params.blockId, side, inputs.params.aminoAcid, pairing)),
+				inputs.params.blockId, side, inputs.params.aminoAcid, pairing,
+				inputs.params.feature)),
 			built[side])
 	}
 	return { traceFiles: frame.build() }

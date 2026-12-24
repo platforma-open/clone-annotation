@@ -20,6 +20,25 @@ export type NumberingScheme = "imgt" | "kabat" | "chothia";
 export type ExportWells = "passed" | "passedAndWarning" | "all";
 
 /**
+ * The feature two wells must share, letter for letter, to be one clone. Spelled as
+ * mixcr-clonotyping spells it, so the feature a clone travels under means the same in
+ * both blocks: a region name, a `X_TO_FR4` alias, or a `{XBegin:YEnd}` range.
+ */
+export type AssembleClonesBy =
+  | "VDJRegion"
+  | "CDR3"
+  | "CDR1_TO_FR4"
+  | "FR2_TO_FR4"
+  | "CDR2_TO_FR4"
+  | "FR3_TO_FR4"
+  | "CDR3_TO_FR4"
+  | "{FR1Begin:CDR3End}"
+  | "{CDR1Begin:CDR3End}"
+  | "{FR2Begin:CDR3End}"
+  | "{CDR2Begin:CDR3End}"
+  | "{FR3Begin:CDR3End}";
+
+/**
  * The input form a set is read as. Declared by the scientist, never sniffed from the files.
  */
 export type InputForm = "trace" | "fastaNt" | "fastaAa" | "fastqNt" | "fastqOnt";
@@ -82,10 +101,33 @@ export type BlockParams = {
 
   /** Which wells' clones are exported, by their QC verdict. */
   exportWells?: ExportWells;
+
+  /** The feature two wells must share to be one clone. Absent: the whole domain. */
+  assembleClonesBy?: AssembleClonesBy;
+
+  /**
+   * Whether the regions outside that feature are completed from the germline, or from
+   * the declared reference where a clone has one. Filled letters are lowercase.
+   */
+  imputeGermline?: boolean;
 };
 
 const NUMBERING_SCHEMES: NumberingScheme[] = ["imgt", "kabat", "chothia"];
 const EXPORT_WELLS: ExportWells[] = ["passed", "passedAndWarning", "all"];
+export const ASSEMBLE_CLONES_BY: AssembleClonesBy[] = [
+  "VDJRegion",
+  "CDR3",
+  "CDR1_TO_FR4",
+  "FR2_TO_FR4",
+  "CDR2_TO_FR4",
+  "FR3_TO_FR4",
+  "CDR3_TO_FR4",
+  "{FR1Begin:CDR3End}",
+  "{CDR1Begin:CDR3End}",
+  "{FR2Begin:CDR3End}",
+  "{CDR2Begin:CDR3End}",
+  "{FR3Begin:CDR3End}",
+];
 const INPUT_FORMS: InputForm[] = ["trace", "fastaNt", "fastaAa", "fastqNt", "fastqOnt"];
 const FILE_SHAPES: FileShape[] = ["perFile", "combined", "manyReads"];
 const SPECIES: Species[] = [
@@ -122,8 +164,20 @@ function asOneOf<T extends string>(value: unknown, allowed: T[], field: string):
 function parseInitializationParams(value: unknown): BlockParams {
   assertParamsObject(value);
 
-  const { form, fileShape, namePattern, qualityThreshold, numberingScheme, species, exportWells } =
-    value;
+  const {
+    form,
+    fileShape,
+    namePattern,
+    qualityThreshold,
+    numberingScheme,
+    species,
+    exportWells,
+    assembleClonesBy,
+    imputeGermline,
+  } = value;
+
+  if (imputeGermline !== undefined && typeof imputeGermline !== "boolean")
+    throw new Error("imputeGermline must be a boolean");
 
   if (qualityThreshold !== undefined) {
     if (typeof qualityThreshold !== "number" || !Number.isFinite(qualityThreshold))
@@ -139,6 +193,8 @@ function parseInitializationParams(value: unknown): BlockParams {
     numberingScheme: asOneOf(numberingScheme, NUMBERING_SCHEMES, "numberingScheme"),
     species: asOneOf(species, SPECIES, "species"),
     exportWells: asOneOf(exportWells, EXPORT_WELLS, "exportWells"),
+    assembleClonesBy: asOneOf(assembleClonesBy, ASSEMBLE_CLONES_BY, "assembleClonesBy"),
+    imputeGermline: imputeGermline as boolean | undefined,
   };
 }
 

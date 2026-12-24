@@ -9,7 +9,7 @@ FEATURES := ["VDJRegion", "FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
 SHOWN := {
 	plate: true, well: true, detectedChain: true, qcReason: true, pairStatus: true, source: true, meanQuality: true,
 	regionStatus: true, productive: true, mixedPositions: true, vGene: true, jGene: true,
-	aa_VDJRegion: true, aa_CDR3: true, nt_VDJRegion: true, nt_CDR3: true,
+	aa_VDJRegion: true, aa_CDR3: true, nt_VDJRegion: true, nt_CDR3: true, aa_span: true,
 	readSupport: true, callShare: true, consensuses: true, filesMerged: true, frameshift: true,
 	sideCounted: true, totalReads: true
 }
@@ -87,6 +87,8 @@ settings := func(properties, ...opts) {
 	aminoAcid := len(opts) > 1 ? opts[1] : false
 	// A many-reads set (nanopore) builds each sequence from a consensus of many reads.
 	manyReads := len(opts) > 2 ? opts[2] : false
+	// What the run assembles clones by, as { label, spanColumn, imputed }.
+	feature := len(opts) > 3 ? opts[3] : undefined
 	columns := [
 		col("plate", "String", "Plate"),
 		col("well", "String", nameId ? "Sequence ID" : "Well"),
@@ -161,6 +163,24 @@ settings := func(properties, ...opts) {
 	if !aminoAcid {
 		for f in FEATURES {
 			columns = append(columns, col("nt_" + f, "String", f + " nt"))
+		}
+	}
+
+	// The assembling feature where it spans several regions, and the domain completed
+	// from germline or reference where imputation ran. Both come from the run's
+	// settings, so neither exists unless it was asked for.
+	if !is_undefined(feature) {
+		if feature.spanColumn == true {
+			columns = append(columns, col("aa_span", "String", feature.label + " aa"))
+			if !aminoAcid {
+				columns = append(columns, col("nt_span", "String", feature.label + " nt"))
+			}
+		}
+		if len(feature.imputed) > 0 {
+			columns = append(columns, col("aa_imputed", "String", "Imputed VDJRegion aa"))
+			columns = append(columns, col("nt_imputed", "String", "Imputed VDJRegion nt"))
+			columns = append(columns, col("imputedNt", "Long", "Imputed nt"))
+			columns = append(columns, col("imputedFrom", "String", "Imputed From"))
 		}
 	}
 

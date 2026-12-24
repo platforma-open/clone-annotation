@@ -107,6 +107,8 @@ settings := func(properties, sides, ...opts) {
 	// A many-reads (nanopore) side is a consensus: its labels and help are the
 	// Sequences table's, and the Sanger-only fields are left out.
 	manyReads := len(opts) > 4 && opts[4] == true
+	// What the run assembles clones by, as { label, spanColumn, imputed }.
+	feature := len(opts) > 5 ? opts[5] : undefined
 	wellsLabel := nameId ? "Sequence IDs" : "Wells"
 	wellCountLabel := nameId ? "Number of Sequences" : "Number of Wells"
 	perWell := nameId ? " (per Sequence)" : " (per Well)"
@@ -158,6 +160,24 @@ settings := func(properties, sides, ...opts) {
 			for f in FEATURES {
 				columns = append(columns,
 					col(side + "_nt_" + f, "String", title + " " + f + " nt", false))
+			}
+		}
+		// The assembling feature where it spans several regions, and the domain
+		// completed from germline or reference where imputation ran.
+		if !is_undefined(feature) {
+			if feature.spanColumn == true {
+				columns = append(columns,
+					col(side + "_aa_span", "String", title + " " + feature.label + " aa", true))
+				if !aminoAcid {
+					columns = append(columns,
+						col(side + "_nt_span", "String", title + " " + feature.label + " nt", false))
+				}
+			}
+			if len(feature.imputed) > 0 {
+				columns = append(columns,
+					col(side + "_aa_imputed", "String", title + " Imputed VDJRegion aa", false))
+				columns = append(columns,
+					col(side + "_nt_imputed", "String", title + " Imputed VDJRegion nt", false))
 			}
 		}
 		if withParent {

@@ -32,6 +32,7 @@ export * from "./leads";
 import type { Lead, RegionRow } from "./leads";
 import { numberableLeads, runLeads, subRegionsOf } from "./leads";
 export type {
+  AssembleClonesBy,
   InputForm,
   Property,
   PropertyType,
@@ -51,6 +52,7 @@ export type Clone = {
   properties?: Record<string, string>;
 };
 import type {
+  AssembleClonesBy,
   BlockParams,
   FileShape,
   InputForm,
@@ -82,6 +84,42 @@ export const NUMBERING_SCHEME_OPTIONS = [
   { label: "Kabat", value: "kabat" },
   { label: "Chothia", value: "chothia" },
 ] as const;
+
+/**
+ * What a clone is assembled by. Values and labels follow mixcr-clonotyping, so a feature
+ * means the same thing in both blocks.
+ */
+export const ASSEMBLE_CLONES_BY_OPTIONS = [
+  { label: "FR1 – FR4 (whole domain)", value: "VDJRegion" },
+  { label: "CDR3", value: "CDR3" },
+  { label: "CDR1 – FR4", value: "CDR1_TO_FR4" },
+  { label: "FR2 – FR4", value: "FR2_TO_FR4" },
+  { label: "CDR2 – FR4", value: "CDR2_TO_FR4" },
+  { label: "FR3 – FR4", value: "FR3_TO_FR4" },
+  { label: "CDR3 – FR4", value: "CDR3_TO_FR4" },
+  { label: "FR1 – CDR3", value: "{FR1Begin:CDR3End}" },
+  { label: "CDR1 – CDR3", value: "{CDR1Begin:CDR3End}" },
+  { label: "FR2 – CDR3", value: "{FR2Begin:CDR3End}" },
+  { label: "CDR2 – CDR3", value: "{CDR2Begin:CDR3End}" },
+  { label: "FR3 – CDR3", value: "{FR3Begin:CDR3End}" },
+] as const;
+
+/** The whole domain: what the block collapsed on before the setting existed. */
+export const DEFAULT_ASSEMBLE_CLONES_BY: AssembleClonesBy = "VDJRegion";
+
+/**
+ * Whether imputation has anything to do. It fills the regions outside the assembling
+ * feature, so a feature that is the whole domain, or CDR3 on its own, leaves it nothing
+ * (the rule mixcr-clonotyping follows). An amino-acid set has no germline at all.
+ */
+export function imputationApplies(
+  form: InputForm | undefined,
+  assembleClonesBy: AssembleClonesBy | undefined,
+): boolean {
+  if ((form ?? "trace") === "fastaAa") return false;
+  const feature = assembleClonesBy ?? DEFAULT_ASSEMBLE_CLONES_BY;
+  return feature !== "VDJRegion" && feature !== "CDR3";
+}
 
 export const EXPORT_WELLS_OPTIONS = [
   { label: "Passed wells only", value: "passed" },
@@ -746,6 +784,13 @@ const dataModel = new DataModelBuilder({ kind })
         ? { ...prev.readLengthGraph, title: "Length per Read" }
         : prev.readLengthGraph,
   }))
+  // v5 -> v6: the assembling feature became a setting. Every project before it collapsed
+  // clones on the whole domain, and imputation did not exist.
+  .migrate<BlockData>("v6", (prev) => ({
+    ...prev,
+    assembleClonesBy: prev.assembleClonesBy ?? DEFAULT_ASSEMBLE_CLONES_BY,
+    imputeGermline: prev.imputeGermline ?? false,
+  }))
   .init(({ params }) => ({
     name: DEFAULT_NAME,
     leads: [],
@@ -791,6 +836,8 @@ const dataModel = new DataModelBuilder({ kind })
     numberingScheme: "imgt",
     species: "hsa",
     exportWells: "passed",
+    assembleClonesBy: DEFAULT_ASSEMBLE_CLONES_BY,
+    imputeGermline: false,
     ...(params ?? {}),
   }));
 
@@ -863,6 +910,11 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       numberingScheme: data.numberingScheme,
       species: data.species,
       exportWells: data.exportWells,
+      assembleClonesBy: data.assembleClonesBy ?? DEFAULT_ASSEMBLE_CLONES_BY,
+      // Dropped where the feature leaves nothing outside it, so ticking the box under a
+      // whole-domain feature does not stale a block whose run would be identical.
+      imputeGermline:
+        imputationApplies(data.form, data.assembleClonesBy) && data.imputeGermline === true,
       ...referenceArgs(data),
     };
   })

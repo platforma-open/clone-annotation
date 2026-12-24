@@ -35,6 +35,7 @@ from regions import (
     WHOLE,
     _is_gap,
     build_regions,
+    find_sequence,
     junction,
     position_columns,
 )
@@ -225,6 +226,13 @@ def detected_chain(entry):
     if observed == "KL":
         return ANARCI_LOCUS.get(entry.get("anarciChainType", ""), CLASS_NAME["KL"])
     return CLASS_NAME.get(observed, "")
+
+# The per-side sequence columns a run can carry beyond the eight regions: the
+# assembling feature where it spans several of them, and the domain completed from
+# germline or reference where imputation ran. Both are written under fixed names, so a
+# feature spelled "{FR1Begin:CDR3End}" never reaches a TSV header.
+SPAN = "span"
+IMPUTED = "imputed"
 
 PAIRED = "Paired"
 SINGLE_DOMAIN = "Single domain"
@@ -651,6 +659,129 @@ def project_reference(parent_nt, own_vdj, min_overlap=MIN_GERMLINE_NT_OVERLAP):
     return "".join(out)
 
 
+# Where the letters a fill puts in came from.
+GERMLINE_SOURCE = "Germline"
+REFERENCE_SOURCE = "Reference"
+
+
+def overhang(own_vdj, source, min_overlap=MIN_GERMLINE_NT_OVERLAP):
+    """What `source` carries before and after the clone's own domain, as
+    `(prefix, suffix)`.
+
+    Over the stretch the read covered the two are the same molecule, so the blocks that
+    match also say where the clone's domain starts and ends inside the source, and what
+    runs on past each end. `("", "")` when too little matches to place them.
+    """
+    if not own_vdj or not source:
+        return "", ""
+    blocks = [b for b in difflib.SequenceMatcher(
+        None, own_vdj, source, autojunk=False).get_matching_blocks() if b.size > 0]
+    if not blocks or max(b.size for b in blocks) < min_overlap:
+        return "", ""
+    first, last = blocks[0], blocks[-1]
+    # Where own_vdj[0] and own_vdj[-1] sit in the source, read off the outermost blocks.
+    start = max(0, min(len(source), first.b - first.a))
+    end = max(0, min(len(source), last.b + last.size + len(own_vdj) - last.a - last.size))
+    return source[:start], source[end:]
+
+
+def fill_ends(own_vdj, source, fill5, fill3):
+    """The letters that complete a domain at each end, from one source.
+
+    A fill must be a whole number of codons, or the amino acids past it read out of
+    frame; the odd bases are dropped from the outer end. Both sources write a letter
+    they took from a parent or a germline in lower case, so nothing is marked here.
+    """
+    prefix, suffix = overhang(own_vdj, source)
+    if not fill5:
+        prefix = ""
+    if not fill3:
+        suffix = ""
+    prefix = prefix[len(prefix) % 3:]
+    suffix = suffix[:len(suffix) - len(suffix) % 3]
+    return prefix, suffix
+
+
+def translate_marked(nucleotide):
+    """Amino acids, with a residue in lower case where any base of its codon was.
+
+    One filled base marks the whole residue. MiXCR reads a codon that mixes filled and
+    read bases the other way and leaves it upper case, so the two differ on a fill that
+    starts or ends inside a codon. `fill_ends` trims a fill to whole codons, which keeps
+    the two in step wherever the regions are codon-aligned.
+    """
+    out = []
+    for i in range(0, len(nucleotide) - 2, 3):
+        codon = nucleotide[i:i + 3]
+        residue = CODONS.get(codon.upper(), "X")
+        out.append(residue.lower() if codon != codon.upper() else residue)
+    return "".join(out)
+
+
+def mixcr_id_of(entry):
+    """The id MiXCR filed this domain's alignment under: the read id, and for an scFv
+    read the side with it, because the trim wrote one record per domain."""
+    if entry.get("construct") and entry.get("sideTag"):
+        return entry["readId"] + SCFV_ID_SEP + entry["sideTag"]
+    return entry["readId"]
+
+
+# An scFv reference names each side's regions with its own prefix; a VH or VL part
+# names them plain.
+DOMAIN_SIDE_PREFIX = {"heavy": "H_", "light": "L_"}
+
+
+def called_domain(entry):
+    """The clone's domain as mitool cut it, FR1 to FR4 joined; empty where the read
+    went into no variant.
+
+    An imputed region's letters are the parent's, written in lower case, so a domain
+    here can run past what the read itself reached. The borders are mitool's own, so a
+    vector flank, a linker or the other half of an scFv never enters.
+    """
+    regions = (entry.get("parent") or {}).get("regionsNt") or {}
+    if not regions:
+        return ""
+    prefix = "" if "FR1" in regions else DOMAIN_SIDE_PREFIX.get(
+        SIDES.get(entry.get("observedChain", ""), ""), "")
+    return "".join(regions.get(prefix + name, "") for name in REGIONS)
+
+
+def impute_domains(annotations, germlines, fill5, fill3):
+    """Complete each chain's domain where its read fell short of it.
+
+    The letters come from the clone's own reference where it matched one, and from the
+    germline of its V and J genes otherwise, which is what MiXCR's imputed export gives.
+    They are written in lower case and kept apart from the regions the read produced:
+    the observed sequence stays what every other column, the germline track and the AIRR
+    rows describe, and clone identity is never built from a letter nobody read.
+    """
+    for entry in annotations:
+        own = (entry.get("nt") or {}).get(WHOLE, "")
+        if not own:
+            continue
+        prefix = suffix = ""
+        source = ""
+        # mitool marks a letter it took from the parent in lower case, as MiXCR does
+        # for a germline one, so neither source needs marking here.
+        reference = called_domain(entry)
+        if reference:
+            prefix, suffix = fill_ends(own, reference, fill5, fill3)
+            source = REFERENCE_SOURCE
+        if not prefix and not suffix:
+            germline = germlines.get(mixcr_id_of(entry), "")
+            # MiXCR writes its own lower case for a germline letter, so the fill keeps it.
+            prefix, suffix = fill_ends(own, germline, fill5, fill3)
+            source = GERMLINE_SOURCE if prefix or suffix else ""
+        if not source:
+            continue
+        filled = prefix + own + suffix
+        entry["ntImputed"] = filled
+        entry["aaImputed"] = translate_marked(filled)
+        entry["imputedNt"] = sum(1 for base in prefix + suffix if base.islower())
+        entry["imputedFrom"] = source
+
+
 def _longest_match_offset(window, own_vdj, min_overlap):
     """The offset that lines a read-coordinate string up with the block's own VDJRegion:
     `own[i]` is `window[i + offset]`. The two are the same molecule, so their longest
@@ -885,7 +1016,6 @@ def codon_reader(nucleotide, frame):
 # MIXCR_FIELDS the main pass exports for many-reads sets only.
 MANY_READS_MIXCR_FIELDS = ("cdr3Begin", "cdr3End")
 
-
 def require_columns(header, needed, what):
     """Stops with one line naming the columns of `needed` that MiXCR's `what` table
     lacks, and the header it has: a renamed column would otherwise read as empty."""
@@ -895,9 +1025,16 @@ def require_columns(header, needed, what):
                  % (what, ", ".join(missing), " ".join(header)))
 
 
-def read_mixcr(path, many_reads=False):
-    """Per read id, the MIXCR_FIELDS of the main pass (the many-reads ones only for a
-    many-reads set). A header without one of them stops the run."""
+# MiXCR writes this in place of a sequence for a feature its alignment does not place.
+NOT_COVERED = "region_not_covered"
+
+IMPUTED_COLUMNS = ("descrsR1", "nSeqImputedVDJRegion")
+
+
+def read_imputed(path):
+    """Per read id, the domain MiXCR filled from germline, or nothing where it could
+    not place one. A read that aligned under floating boundaries can fail to align
+    under the rigid ones this table comes from, so a missing id is normal."""
     if path is None or not pathlib.Path(path).exists():
         return {}
     with open(path, newline="") as handle:
@@ -905,8 +1042,32 @@ def read_mixcr(path, many_reads=False):
     if not rows:
         return {}
     header = rows[0]
+    require_columns(header, IMPUTED_COLUMNS, "imputed alignment")
+    at_id, at_seq = (header.index(c) for c in IMPUTED_COLUMNS)
+    out = {}
+    for row in rows[1:]:
+        if len(row) <= max(at_id, at_seq):
+            continue
+        sequence = row[at_seq]
+        if sequence and sequence != NOT_COVERED:
+            out[row[at_id]] = sequence
+    return out
+
+
+def read_mixcr(path, many_reads=False):
+    """Per read id, the MIXCR_FIELDS of the main pass. The many-reads fields are asked
+    for only by a many-reads set, since the export writes them only then. A header
+    without a field it should have stops the run."""
+    if path is None or not pathlib.Path(path).exists():
+        return {}
+    with open(path, newline="") as handle:
+        rows = list(csv.reader(handle, delimiter="\t"))
+    if not rows:
+        return {}
+    header = rows[0]
+    optional = () if many_reads else MANY_READS_MIXCR_FIELDS
     require_columns(header, [column for name, column in MIXCR_FIELDS.items()
-                             if many_reads or name not in MANY_READS_MIXCR_FIELDS],
+                             if name not in optional],
                     "alignment")
     if len(rows) < 2:
         return {}
@@ -1121,7 +1282,7 @@ def read_flanks(nucleotide, frame, vdj_nt):
     if not nucleotide or not vdj_nt:
         return None
     strand = nucleotide if frame < 3 else reverse_complement(nucleotide)
-    at = strand.find(vdj_nt)
+    at = find_sequence(strand, vdj_nt)
     if at < 0:
         return None
     return at, len(strand) - at - len(vdj_nt)
@@ -1141,11 +1302,11 @@ def mixed_positions(target, reads):
     found = []
     for read in reads:
         bases, mixed = read["bases"], set(read["mixed"])
-        at = bases.find(target)
+        at = find_sequence(bases, target)
         if at >= 0:
             found.append({i for i in range(len(target)) if at + i in mixed})
             continue
-        at = reverse_complement(bases).find(target)
+        at = find_sequence(reverse_complement(bases), target)
         if at >= 0:
             last = len(bases) - 1
             found.append({i for i in range(len(target)) if last - (at + i) in mixed})
@@ -1446,7 +1607,7 @@ def blank_none(value):
     return "" if value is None else value
 
 
-def write_sequences(path, annotations, sequences, properties):
+def write_sequences(path, annotations, sequences, properties, extra=(), regions=(WHOLE,)):
     """One row per sequence, flat, ready for xsv to turn into p-columns."""
     by_id = {m["id"]: m for m in sequences}
     names = [p["name"] for p in properties]
@@ -1461,6 +1622,8 @@ def write_sequences(path, annotations, sequences, properties):
         + MIXCR_EXTRA_COLUMNS
         + ["aa_%s" % f for f in FEATURES]
         + ["nt_%s" % f for f in FEATURES]
+        + [part % name for name in extra for part in ("aa_%s", "nt_%s")]
+        + (["imputedNt", "imputedFrom"] if IMPUTED in extra else [])
         + ["prop_%d" % i for i in range(len(names))]
     )
 
@@ -1497,6 +1660,9 @@ def write_sequences(path, annotations, sequences, properties):
                 + [entry.get(c, "") for c in MIXCR_EXTRA_COLUMNS]
                 + [amino.get(f, "") for f in FEATURES]
                 + [bases.get(f, "") for f in FEATURES]
+                + extra_cells(entry, extra, regions)
+                + ([entry.get("imputedNt", ""), entry.get("imputedFrom", "")]
+                   if IMPUTED in extra else [])
                 # The sheet measures a well, so both chains of one well carry it.
                 + [property_value(p["values"], entry["plate"], entry["well"]) or "" for p in properties]
             )
@@ -1539,12 +1705,14 @@ def sides_found(annotations):
     return found or ["heavy", "light"]
 
 
-def pair_columns():
+def pair_columns(extra=()):
     cols = []
     for side in ("heavy", "light"):
         cols += ["%s_%s" % (side, f) for f in PER_SIDE]
         cols += ["%s_aa_%s" % (side, f) for f in FEATURES]
         cols += ["%s_nt_%s" % (side, f) for f in FEATURES]
+        for name in extra:
+            cols += ["%s_aa_%s" % (side, name), "%s_nt_%s" % (side, name)]
     return cols
 
 
@@ -1564,19 +1732,33 @@ def _side_value(field, entry, sequence):
     return entry.get(field, "")
 
 
-def side_cells(entry, by_id):
+def extra_cells(entry, extra, regions):
+    """The side's extra sequences, in the order pair_columns() names them: amino acid
+    then nucleotide, for each of `extra`."""
+    cells = []
+    for name in extra:
+        if name == SPAN:
+            cells += [assembled(entry, "aa", regions), assembled(entry, "nt", regions)]
+        else:
+            cells += [(entry or {}).get("aaImputed", ""), (entry or {}).get("ntImputed", "")]
+    return cells
+
+
+def side_cells(entry, by_id, extra=(), regions=(WHOLE,)):
     """One side of a clone, flat: its facts, then every region twice over.
 
     The scalars follow PER_SIDE position for position, so the header
     pair_columns() writes stays aligned with the values here.
     """
     if not entry:
-        return [""] * len(PER_SIDE) + [""] * (2 * len(FEATURES))
+        return ([""] * len(PER_SIDE) + [""] * (2 * len(FEATURES))
+                + [""] * (2 * len(extra)))
     sequence = by_id.get(entry["id"], {})
     amino = entry.get("aa", {})
     bases = entry.get("nt", {})
     cells = [_side_value(f, entry, sequence) for f in PER_SIDE]
-    return cells + [amino.get(f, "") for f in FEATURES] + [bases.get(f, "") for f in FEATURES]
+    return (cells + [amino.get(f, "") for f in FEATURES] + [bases.get(f, "") for f in FEATURES]
+            + extra_cells(entry, extra, regions))
 
 
 def candidate_pairings(annotations):
@@ -1614,7 +1796,7 @@ def candidate_pairings(annotations):
     return out
 
 
-def write_pairs(path, annotations, sequences, verdicts=()):
+def write_pairs(path, annotations, sequences, verdicts=(), extra=(), regions=(WHOLE,)):
     """One row per pair: its two chains, side by side.
 
     R18 asks for the clone to be what goes forward rather than its parts.
@@ -1624,7 +1806,7 @@ def write_pairs(path, annotations, sequences, verdicts=()):
     """
     by_id = {m["id"]: m for m in sequences}
     by_well = {(w["plate"], w["well"]): w for w in verdicts}
-    header = ["pairId", "plate", "well", "pairStatus", "qcReason"] + pair_columns()
+    header = ["pairId", "plate", "well", "pairStatus", "qcReason"] + pair_columns(extra)
     used = set()
 
     def unique(key):
@@ -1643,7 +1825,8 @@ def write_pairs(path, annotations, sequences, verdicts=()):
             writer.writerow(
                 [unique(key), pairing["plate"], pairing["well"], pairing["status"],
                  by_well.get((pairing["plate"], pairing["well"]), {}).get("reason", "")]
-                + side_cells(pairing["heavy"], by_id) + side_cells(pairing["light"], by_id)
+                + side_cells(pairing["heavy"], by_id, extra, regions)
+                + side_cells(pairing["light"], by_id, extra, regions)
             )
 
 
@@ -1709,8 +1892,8 @@ def property_value(values, plate, well):
     return v
 
 
-def clone_columns(properties):
-    cols = ["cloneId", "wells", "wellCount", "pairStatus", "qcVerdict", "qcReason"] + pair_columns()
+def clone_columns(properties, extra=()):
+    cols = ["cloneId", "wells", "wellCount", "pairStatus", "qcVerdict", "qcReason"] + pair_columns(extra)
     for i, prop in enumerate(properties):
         cols += ["prop_%d_value" % i, "prop_%d_values" % i, "prop_%d_disagrees" % i]
         # Only a number is summarised, matching the column specs; a label gets none.
@@ -1726,7 +1909,7 @@ def exported_pairings(annotations, accepted=None):
             if accepted is None or (p["plate"], p["well"]) in accepted]
 
 
-def clones_by_key(annotations, accepted=None, amino_acid=False):
+def clones_by_key(annotations, accepted=None, amino_acid=False, regions=(WHOLE,)):
     """The accepted pairings grouped by clone, one per well.
 
     A well with two identical candidates for a chain gives two pairings of the
@@ -1734,7 +1917,7 @@ def clones_by_key(annotations, accepted=None, amino_acid=False):
     """
     groups = {}
     for pairing in exported_pairings(annotations, accepted):
-        key = variant_key_of(pairing, amino_acid)
+        key = variant_key_of(pairing, amino_acid, regions)
         if key is None:
             continue
         wells = groups.setdefault(key, {})
@@ -1758,13 +1941,13 @@ def accepted_wells(verdicts, export):
     return {(w["plate"], w["well"]) for w in verdicts if w["verdict"] in allowed}
 
 
-def write_abundance(path, annotations, accepted=None, amino_acid=False):
+def write_abundance(path, annotations, accepted=None, amino_acid=False, regions=(WHOLE,)):
     """Wells per plate, per variant: the long shape an abundance column needs.
 
     The sample is the plate, so a variant seen on two plates carries a count
     for each rather than one total.
     """
-    groups = clones_by_key(annotations, accepted, amino_acid)
+    groups = clones_by_key(annotations, accepted, amino_acid, regions)
 
     with open(path, "w", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
@@ -1774,10 +1957,12 @@ def write_abundance(path, annotations, accepted=None, amino_acid=False):
             for m in members:
                 per_plate[m["plate"]] = per_plate.get(m["plate"], 0) + 1
             for plate in sorted(per_plate):
-                writer.writerow([plate or "set", clone_key(members[0], amino_acid), per_plate[plate]])
+                writer.writerow([plate or "set", clone_key(members[0], amino_acid, regions),
+                                 per_plate[plate]])
 
 
-def write_trace_reads(path, annotations, sequences, reads, accepted=None, amino_acid=False):
+def write_trace_reads(path, annotations, sequences, reads, accepted=None, amino_acid=False,
+                      regions=(WHOLE,)):
     """The one read the sequence viewer shows per variant and chain.
 
     A variant is the clone's first well, the same well its sequences are taken
@@ -1787,14 +1972,14 @@ def write_trace_reads(path, annotations, sequences, reads, accepted=None, amino_
     """
     by_id = {m["id"]: m for m in sequences}
     usable = {r["path"]: r.get("usableLength") or 0 for r in reads}
-    groups = clones_by_key(annotations, accepted, amino_acid)
+    groups = clones_by_key(annotations, accepted, amino_acid, regions)
 
     with open(path, "w", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(["variantKey", "chain", "path"])
         for members in groups.values():
             first = members[0]
-            key = clone_key(first, amino_acid)
+            key = clone_key(first, amino_acid, regions)
             for side, chain in (("heavy", "A"), ("light", "B")):
                 entry = first.get(side)
                 paths = by_id.get(entry["id"], {}).get("reads", []) if entry else []
@@ -1802,14 +1987,14 @@ def write_trace_reads(path, annotations, sequences, reads, accepted=None, amino_
                     writer.writerow([key, chain, max(paths, key=lambda p: usable.get(p, 0))])
 
 
-def clone_key(pairing, amino_acid=False):
+def clone_key(pairing, amino_acid=False, regions=(WHOLE,)):
     """The key mixcr-clonotyping gives a clonotype, built the same way.
 
     SHA-256 of the identity parts joined by "#", in base64 with only letters
     and digits kept, cut to the 21 characters that hold 120 bits. The same
     chains get the same key in every run.
     """
-    parts = variant_key_of(pairing, amino_acid).split("\u0000")
+    parts = variant_key_of(pairing, amino_acid, regions).split("\u0000")
     digest = hashlib.sha256("#".join(parts).encode()).digest()
     return re.sub(r"[^a-zA-Z0-9]", "", base64.b64encode(digest).decode())[:21]
 
@@ -1828,18 +2013,28 @@ def clone_labels(keys):
     return labels
 
 
-def variant_key_of(pairing, amino_acid=False):
+def assembled(entry, alphabet, regions):
+    """One chain's assembling feature: the regions it spans, joined in order. Empty
+    where the chain reaches none of them."""
+    bases = (entry or {}).get(alphabet) or {}
+    return "".join(bases.get(region, "") for region in regions)
+
+
+def variant_key_of(pairing, amino_acid=False, regions=(WHOLE,)):
     """Exact identity: both chains letter for letter, on the set's own alphabet.
 
     Nucleotide by default; amino acid when the set carried no nucleotide. The
     alphabet is one declared choice per run, not read off each sequence: a blind
     "nt if present, else aa" fallback would collapse a short nucleotide read on
     amino acid and change which clones appear.
+
+    `regions` is the assembling feature: the whole domain unless the run says
+    otherwise. Imputed letters are never part of it — identity is what was read.
     """
-    region = "aa" if amino_acid else "nt"
+    alphabet = "aa" if amino_acid else "nt"
     key = "\u0000".join([
-        ((pairing["heavy"] or {}).get(region, {}) or {}).get("VDJRegion", ""),
-        ((pairing["light"] or {}).get(region, {}) or {}).get("VDJRegion", ""),
+        assembled(pairing["heavy"], alphabet, regions),
+        assembled(pairing["light"], alphabet, regions),
     ])
     return None if key == "\u0000" else key
 
@@ -1871,7 +2066,7 @@ def measured(members, prop, name_identity=False):
 
 def write_clones(path, annotations, sequences, properties, counts=None, accepted=None,
                    verdicts=(), name_identity=False, amino_acid=False, parent_rows=None,
-                   subregions=()):
+                   subregions=(), regions=(WHOLE,), extra=()):
     """One row per distinct clone, with every well it was seen in.
 
     Identity is both chains letter for letter, on the set's own alphabet
@@ -1884,9 +2079,9 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
     """
     by_id = {m["id"]: m for m in sequences}
     by_well = {(w["plate"], w["well"]): w for w in verdicts}
-    groups = clones_by_key(annotations, accepted, amino_acid)
+    groups = clones_by_key(annotations, accepted, amino_acid, regions)
 
-    header = ["variantKey"] + clone_columns(properties)
+    header = ["variantKey"] + clone_columns(properties, extra)
     if parent_rows is not None:
         header += parent_calls.side_columns(subregions)
     with open(path, "w", newline="") as handle:
@@ -1895,7 +2090,7 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
         if counts is not None:
             counts["pairsIn"] = sum(len(g) for g in groups.values())
             counts["clonesOut"] = len(groups)
-        keys = {id(g): clone_key(g[0], amino_acid) for g in groups.values()}
+        keys = {id(g): clone_key(g[0], amino_acid, regions) for g in groups.values()}
         labels = clone_labels(keys.values())
         for members in sorted(groups.values(), key=lambda g: -len(g)):
             first = members[0]
@@ -1903,7 +2098,8 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
             row = [key, labels[key], ", ".join(well_name(m, name_identity) for m in members), len(members),
                    first["status"]]
             row += best_verdict(members, by_well)
-            row += side_cells(first["heavy"], by_id) + side_cells(first["light"], by_id)
+            row += (side_cells(first["heavy"], by_id, extra, regions)
+                    + side_cells(first["light"], by_id, extra, regions))
 
             for i, prop in enumerate(properties):
                 # Each value keeps its well, so a well nobody measured shows by
@@ -1927,7 +2123,7 @@ def write_clones(path, annotations, sequences, properties, counts=None, accepted
 
 
 def write_airr(path, annotations, sequences, properties, inputs, accepted=None,
-               name_identity=False, amino_acid=False):
+               name_identity=False, amino_acid=False, regions=(WHOLE,)):
     """The clones table as AIRR Rearrangement rows, one per clone and chain.
 
     The rows follow the clones table: the same clones, in the same order, with the
@@ -1937,8 +2133,8 @@ def write_airr(path, annotations, sequences, properties, inputs, accepted=None,
     by cell then pair the clone's heavy and light.
     """
     by_id = {m["id"]: m for m in sequences}
-    groups = clones_by_key(annotations, accepted, amino_acid)
-    keys = {id(g): clone_key(g[0], amino_acid) for g in groups.values()}
+    groups = clones_by_key(annotations, accepted, amino_acid, regions)
+    keys = {id(g): clone_key(g[0], amino_acid, regions) for g in groups.values()}
     labels = clone_labels(keys.values())
 
     def rows():
@@ -2124,7 +2320,8 @@ def qc_row(wells, keys_by_well, chains_by_well, sequences, reads):
     }
 
 
-def plate_summary(verdicts, annotations, sequences=(), reads=(), amino_acid=False):
+def plate_summary(verdicts, annotations, sequences=(), reads=(), amino_acid=False,
+                  regions=(WHOLE,)):
     """One row per plate, and the same numbers for the whole set.
 
     Unique antibodies count only wells that gave a usable one. A variant found on
@@ -2136,7 +2333,7 @@ def plate_summary(verdicts, annotations, sequences=(), reads=(), amino_acid=Fals
     usable = {(w["plate"], w["well"]) for w in verdicts if w["verdict"] != FAILED}
     keys = {}
     for pairing in candidate_pairings(annotations):
-        key = variant_key_of(pairing, amino_acid)
+        key = variant_key_of(pairing, amino_acid, regions)
         where = (pairing["plate"], pairing["well"])
         if key is not None and where in usable:
             keys.setdefault(where, set()).add(key)
@@ -2274,7 +2471,17 @@ def main(argv=None):
     p.add_argument("--report", required=True, help="The trace report, for the sequence list")
     p.add_argument("--sequences", required=False, help="Sequence nucleotide FASTA")
     p.add_argument("--scheme", required=True, choices=SCHEMES)
+    p.add_argument("--assemble-feature", default=WHOLE,
+                   help="The feature two wells must share to be one clone")
+    p.add_argument("--assemble-regions", default=",".join(REGIONS),
+                   help="The regions that feature spans, in order, comma separated")
+    p.add_argument("--impute-regions", default="",
+                   help="The regions outside that feature, completed from germline or "
+                        "reference; empty switches imputation off")
     p.add_argument("--mixcr", required=False, help="MiXCR exportAlignments TSV")
+    p.add_argument("--mixcr-imputed", required=False,
+                   help="MiXCR exportAlignments TSV from the rigid-boundary pass, holding "
+                        "the domain with germline letters where the read fell short")
     p.add_argument("--constant", required=False,
                    help="MiXCR exportAlignments TSV from the C-boundary pass, for the C gene "
                         "and isotype the domain-trimmed main align cannot see")
@@ -2361,6 +2568,16 @@ def main(argv=None):
     for bucket in BUCKETS:
         p.add_argument("--csv_%s" % bucket.lower(), required=False)
     args = p.parse_args(argv)
+
+    # What makes two wells one clone, and what imputation completes. The workflow reads
+    # the feature and hands the lists over, so the rule lives in one place.
+    assemble_regions = [r for r in args.assemble_regions.split(",") if r]
+    impute_regions = [r for r in args.impute_regions.split(",") if r]
+    imputing = bool(impute_regions)
+    # A feature that spans several regions has no column of its own; one that is a
+    # single region already has one.
+    extra = ([SPAN] if len(assemble_regions) > 1 and args.assemble_feature != WHOLE else [])
+    extra += [IMPUTED] if imputing else []
 
     trace_report = json.loads(pathlib.Path(args.report).read_text())
     sequences = trace_report["sequences"]
@@ -2698,6 +2915,12 @@ def main(argv=None):
                 entry["referenceNt"] = track
                 entry["referenceAa"] = translate_germline(track)
 
+    if imputing:
+        # Only the ends outside the assembling feature are completed. FR1 in the list
+        # means the feature starts after it, FR4 that it ends before it.
+        impute_domains(annotations, read_imputed(args.mixcr_imputed),
+                       "FR1" in impute_regions, "FR4" in impute_regions)
+
     if args.multi_consensus:
         if args.chains_declared:
             mark_other_chain(annotations, sequences, settings.other_chain_share)
@@ -2713,9 +2936,11 @@ def main(argv=None):
     )
     verdicts = well_verdicts(annotations, sequences)
     if args.out_sequences_tsv:
-        write_sequences(args.out_sequences_tsv, annotations, sequences, properties)
+        write_sequences(args.out_sequences_tsv, annotations, sequences, properties,
+                        extra, assemble_regions)
     if args.out_pairs_tsv:
-        write_pairs(args.out_pairs_tsv, annotations, sequences, verdicts)
+        write_pairs(args.out_pairs_tsv, annotations, sequences, verdicts, extra,
+                    assemble_regions)
     accepted = accepted_wells(verdicts, args.export)
     collapse = {}
     parent_rows = [] if with_parent else None
@@ -2724,23 +2949,28 @@ def main(argv=None):
                        accepted, verdicts, name_identity=args.name_identity,
                        amino_acid=args.amino_acid, parent_rows=parent_rows,
                        subregions=(json.loads(pathlib.Path(args.parent_subregions).read_text())
-                                   if args.parent_subregions else ()))
+                                   if args.parent_subregions else ()),
+                       regions=assemble_regions, extra=extra)
     if with_parent and args.out_parent_state_tsv:
         parent_calls.write_state_matrix(args.out_parent_state_tsv, parent_rows,
                                         args.parent_state_matrix)
     if args.out_airr_tsv:
         write_airr(args.out_airr_tsv, annotations, sequences, properties, airr_inputs,
-                   accepted, name_identity=args.name_identity, amino_acid=args.amino_acid)
+                   accepted, name_identity=args.name_identity, amino_acid=args.amino_acid,
+                   regions=assemble_regions)
     if args.out_abundance_tsv:
-        write_abundance(args.out_abundance_tsv, annotations, accepted, args.amino_acid)
+        write_abundance(args.out_abundance_tsv, annotations, accepted, args.amino_acid,
+                        assemble_regions)
     if args.out_trace_reads_tsv:
         write_trace_reads(args.out_trace_reads_tsv, annotations, sequences,
-                          trace_report.get("reads", []), accepted, args.amino_acid)
+                          trace_report.get("reads", []), accepted, args.amino_acid,
+                          assemble_regions)
     # A file Tracy could not read is set aside without ever becoming a read.
     called = {r["path"] for r in trace_report.get("reads", [])}
     files = trace_report.get("reads", []) + [
         dict(s, kept=False) for s in trace_report.get("setAside", []) if s["path"] not in called]
-    plates, total = plate_summary(verdicts, annotations, sequences, files, args.amino_acid)
+    plates, total = plate_summary(verdicts, annotations, sequences, files, args.amino_acid,
+                                  assemble_regions)
     # A many-reads reader (nanopore) reports its reads' quality and length per plate.
     read_stats = trace_report.get("readStats")
     if read_stats:
@@ -2766,6 +2996,7 @@ def main(argv=None):
 
     summary = {
         "scheme": args.scheme,
+        "feature": args.assemble_feature,
         "notNumbered": not_numbered,
         "notAligned": not_aligned,
         "paired": (pairing_applies(annotations, args.chains_declared, args.pair_by_side,

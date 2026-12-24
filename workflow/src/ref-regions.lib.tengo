@@ -4,14 +4,24 @@
 
 assets := import("@platforma-sdk/workflow-tengo:assets")
 exec := import("@platforma-sdk/workflow-tengo:exec")
+text := import("text")
 
 parentSw := assets.importSoftware("@platforma-open/milaboratories.clone-annotation.software:parent")
 anarciSw := assets.importSoftware("@platforma-open/milaboratories.software-anarci:main")
 
+// The regions the assembling feature leaves out, as the overlay's imputed flags.
+// Empty for a run that does not impute, so its overlay is the one it always was.
+imputedArg := func(builder, imputed) {
+	if len(imputed) > 0 {
+		builder.arg("--imputed-regions").arg(text.join(imputed, ","))
+	}
+	return builder
+}
+
 // ANARCI on the references. `strict` stops the run, naming the reference, when one
 // cannot be numbered to FR4; without it each failure is reported in regions.json.
 // The result carries regions.json and overlay.json.
-number := func(leads, scheme, strict) {
+number := func(leads, scheme, strict, imputed) {
 	frames := exec.builder().
 		software(parentSw).
 		writeFile("leads.json", leads).
@@ -62,12 +72,12 @@ number := func(leads, scheme, strict) {
 	if strict {
 		regions.arg("--strict")
 	}
-	return regions.run()
+	return imputedArg(regions, imputed).run()
 }
 
 // The overlay from the user's region tables, carried in `leads`.
-manual := func(leads) {
-	return exec.builder().
+manual := func(leads, imputed) {
+	builder := exec.builder().
 		software(parentSw).
 		writeFile("leads.json", leads).
 		arg("regions").
@@ -76,8 +86,8 @@ manual := func(leads) {
 		arg("--out_overlay").arg("overlay.json").
 		saveFile("overlay.json").
 		printErrStreamToStdout().
-		resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } }).
-		run()
+		resources({ queue: "medium", onCPU: { cpu: 2, ram: "1GiB" } })
+	return imputedArg(builder, imputed).run()
 }
 
 export {
